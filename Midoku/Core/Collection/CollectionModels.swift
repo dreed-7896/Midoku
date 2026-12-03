@@ -221,9 +221,12 @@ nonisolated struct MCLibraryState: Codable, Sendable {
     func description(_ entry: MCPersonalEntry) -> String { entry.descriptionOverride ?? listing(entry.primaryListingID)?.details.description ?? "" }
     func number(_ variant: MCChapterVariant) -> String? { variant.edits.number ?? chapter(variant.chapterID)?.record.number }
     func chapterTitle(_ variant: MCChapterVariant) -> String { variant.edits.title ?? chapter(variant.chapterID)?.record.title ?? "Unavailable chapter" }
+    /// The name a chapter shows: your edited title, then the name the extension gives it. "Chapter N" is used
+    /// only when you renumbered it, or when the extension gives no name.
     func chapterDisplayTitle(_ variant: MCChapterVariant) -> String {
         if let title = variant.edits.title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return title }
-        return number(variant).flatMap { $0.isEmpty ? nil : "Chapter \($0)" } ?? chapterTitle(variant)
+        if let number = variant.edits.number, !number.isEmpty { return "Chapter \(number)" }
+        return chapter(variant.chapterID)?.record.displayName ?? "Unavailable chapter"
     }
     func isRead(_ slot: MCChapterSlot) -> Bool {
         if let override = slot.completionOverride { return override }

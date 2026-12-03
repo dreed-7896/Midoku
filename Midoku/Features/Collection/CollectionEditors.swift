@@ -255,6 +255,24 @@ struct MCChapterEditor: View {
                     Task { await useCoverURL() }
                 }
                 if let cover { MCCustomCoverImage(cover: cover, size: CGSize(width: 120, height: 180)).frame(width: 120, height: 180) }
+                if let excluded = variant?.pageSelection?.excluded, !excluded.isEmpty {
+                    Section {
+                        ForEach(excluded, id: \.text) { range in
+                            HStack {
+                                Label(pageLabel(range), systemImage: "doc.badge.minus")
+                                Spacer()
+                                Button("Restore") { restore(range) }.buttonStyle(.borderless)
+                            }
+                        }
+                        if excluded.count > 1 {
+                            Button("Restore all pages", systemImage: "arrow.uturn.backward") { restore(nil) }
+                        }
+                    } header: {
+                        MDSettingsHeader(title: "Removed pages")
+                    } footer: {
+                        Text("Removed pages are skipped when reading. Numbers count the source chapter’s pages; restoring applies right away.")
+                    }
+                }
                 Section {
                     Button("Reset thumbnail", systemImage: "photo.badge.arrow.down") {
                         resetThumbnail()
@@ -275,6 +293,18 @@ struct MCChapterEditor: View {
                     Button("Reset edits", role: .destructive) { save(reset: true) }
                 } message: { Text("Restores the source title, number, volume and thumbnail.") }
                 .mcErrors(store)
+        }
+    }
+
+    private func pageLabel(_ range: MCPageRange) -> String {
+        guard let end = range.end else { return "Pages \(range.start) onward" }
+        return end == range.start ? "Page \(range.start)" : "Pages \(range.start)–\(end)"
+    }
+
+    private func restore(_ range: MCPageRange?) {
+        let entryID = entryID, slotID = slotID
+        if store.perform({ try $0.library.restorePages(entryID: entryID, slotID: slotID, range) }) {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
         }
     }
 

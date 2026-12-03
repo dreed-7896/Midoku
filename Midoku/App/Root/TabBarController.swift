@@ -684,31 +684,17 @@ extension TabBarController {
         return nil
     }
 
-    private func openLibraryEntry(_ id: UUID) {
-        let host = UIHostingController(rootView: NavigationStack { MCEntryView(entryID: id) }.midokuStyle())
-        present(host, animated: true)
+    /// Shows the title on the Library tab's own stack, so it closes with the edge swipe like any pushed page.
+    private func openLibraryEntry(_ id: UUID, resume: Bool = false) {
+        guard let library = collectionViewController, let index = viewControllers?.firstIndex(where: { $0 === library }) else { return }
+        if presentedViewController != nil { dismiss(animated: false) }
+        if selectedIndex != index { selectTab(at: index) }
+        if resume { MCPendingResume.entryID = id }
+        NotificationCenter.default.post(name: .openLibraryEntry, object: id)
     }
 
     private func resumeReading(_ id: UUID) {
-        Task { @MainActor in
-            let store = MCCollectionStore.shared
-            guard let slotID = await store.resumeSlot(entryID: id) else {
-                store.error = "No chapters are available to read."
-                return
-            }
-            do {
-                let sequence = try MCReaderSequence(entryID: id, slotID: slotID)
-                let reader = UIHostingController(rootView: NavigationStack {
-                    MCReaderView(sequence: sequence, startPage: nil, showPanels: false)
-                        .ignoresSafeArea()
-                        .toolbar(.hidden, for: .navigationBar)
-                })
-                reader.modalPresentationStyle = .fullScreen
-                present(reader, animated: true)
-            } catch {
-                store.error = error.localizedDescription
-            }
-        }
+        openLibraryEntry(id, resume: true)
     }
 
     fileprivate func layoutCustomTabBar() {

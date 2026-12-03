@@ -584,9 +584,12 @@ final class MCCollectionStore {
     }
 
     private func refreshListings(entryID: UUID?) async {
-        let entries = library.entries.filter { entryID == nil || $0.id == entryID }
+        // Refreshing one title also checks the titles inside it, and every source it links: details and
+        // chapter lists update, while new chapters still join only links that follow them.
+        let scope = entryID.map { library.descendantIDs(of: $0).union([$0]) }
+        let entries = library.entries.filter { scope?.contains($0.id) ?? true }
         let listingIDs = Set(entries.flatMap(\.links)
-            .filter { $0.followsNewChapters || $0.needsInitialImport == true }
+            .filter { entryID != nil || $0.followsNewChapters || $0.needsInitialImport == true }
             .map(\.listingID))
         let initialImports = Set(entries.flatMap(\.links).filter { $0.needsInitialImport == true }.map(\.listingID))
         var failures: [String] = []

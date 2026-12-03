@@ -561,7 +561,13 @@ extension ReaderWebtoonViewController: UIContextMenuInteractionDelegate {
             }
             let bookmark = self.delegate?.bookmarkPanelAction(image: image, chapterKey: node.page.chapterId,
                                                                page: indexPath.row)
-            return UIMenu(title: "", children: [bookmark].compactMap { $0 } + [translateAction, shareAction, saveToPhotosAction, reloadAction] + coverActions)
+            let actions: [UIMenuElement] = [bookmark].compactMap { $0 } + [translateAction, shareAction, saveToPhotosAction, reloadAction] + coverActions
+            let pageActions = node.page.type == .imagePage
+                ? self.delegate?.collectionPageActions(chapterKey: node.page.chapterId, page: indexPath.row) ?? []
+                : []
+            guard !pageActions.isEmpty else { return UIMenu(title: "", children: actions) }
+            return UIMenu(title: "", children: [UIMenu(title: "", options: .displayInline, children: actions),
+                                                UIMenu(title: "", options: .displayInline, children: pageActions)])
         })
     }
 

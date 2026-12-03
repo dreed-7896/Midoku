@@ -53,7 +53,8 @@ class ReaderPagedViewModel {
             preloadedPages = []
             preloadedChapter = nil
         } else {
-            if !pages.isEmpty, let previousChapter {
+            // Reloading the same chapter (pages removed) must not keep its old pages around.
+            if !pages.isEmpty, let previousChapter, previousChapter != chapter {
                 preloadedChapter = previousChapter
                 preloadedPages = pages
             }

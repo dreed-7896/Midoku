@@ -123,7 +123,7 @@ struct MCRemovedChaptersView: View {
                             } label: {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(chapter.record.number.map { "Chapter \($0)" } ?? chapter.record.title)
+                                        Text(chapter.record.displayName)
                                             .foregroundStyle(.primary)
                                         Text(store.sourceName(chapter.identity.listing.connectionID))
                                             .font(.mdCaption)
@@ -230,7 +230,7 @@ struct MCEntrySourcesView: View {
                                 Button {
                                     store.perform { try $0.library.restoreChapter(entryID: entryID, chapterID: chapter.id) }
                                 } label: {
-                                    Label("Restore \(chapter.record.number.map { "Chapter \($0)" } ?? chapter.record.title) · \(store.sourceName(chapter.identity.listing.connectionID))", systemImage: "arrow.uturn.backward")
+                                    Label("Restore \(chapter.record.displayName) · \(store.sourceName(chapter.identity.listing.connectionID))", systemImage: "arrow.uturn.backward")
                                 }
                             }
                         }

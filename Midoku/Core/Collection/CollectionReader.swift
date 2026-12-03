@@ -13,7 +13,7 @@ final class MCReaderSequence {
         let manga: AidokuRunner.Manga
         let chapter: AidokuRunner.Chapter
         let displayChapter: AidokuRunner.Chapter
-        let pageSelection: MCChapterPageSelection?
+        var pageSelection: MCChapterPageSelection?
         func selectedPages<T>(_ pages: [T]) -> [T] {
             guard let pageSelection else { return pages }
             return pageSelection.indices(pageCount: pages.count).map { pages[$0] }
@@ -25,7 +25,7 @@ final class MCReaderSequence {
     }
     let entryID: UUID
     let title: String
-    let routes: [Route]
+    private(set) var routes: [Route]
     let initialKey: String
     private let indices: [String: Int]
     var chapters: [AidokuRunner.Chapter] { routes.map(\.displayChapter) }
@@ -62,6 +62,16 @@ final class MCReaderSequence {
         self.routes = routes
         indices = Dictionary(uniqueKeysWithValues: routes.enumerated().map { ($0.element.displayChapter.key, $0.offset) })
         initialKey = initial
+    }
+
+    /// Picks up page removals and restores; the order and chapter identities stay frozen.
+    func refreshPageSelections(store: MCCollectionStore = .shared) {
+        for index in routes.indices {
+            let route = routes[index]
+            guard let slot = store.library.entry(route.entryID)?.slots.first(where: { $0.id == route.slotID }),
+                  let variant = slot.variants.first(where: { $0.id.uuidString == route.displayChapter.key }) else { continue }
+            routes[index].pageSelection = variant.pageSelection
+        }
     }
 
     func route(_ chapter: AidokuRunner.Chapter) -> Route? { route(key: chapter.key) }
@@ -223,6 +233,47 @@ extension ReaderViewController {
             sourceKey: identity.sourceKey, mangaKey: identity.mangaKey, chapterKey: identity.chapterKey,
             chapterTitle: display.title ?? "Chapter", chapterNumber: display.chapterNumber,
             page: page, preview: preview, sourcePage: route?.pageSelection?.sourcePage(for: page) ?? page))
+    }
+
+    /// Collection chapters only: leaves the pressed page out of the chapter.
+    func collectionPageActions(chapterKey: String, page: Int) -> [UIAction] {
+        guard let sequence = collectionSequence, let route = sequence.route(key: chapterKey), page > 0 else { return [] }
+        let action = UIAction(title: "Remove page from chapter", image: UIImage(systemName: "minus.circle"), attributes: .destructive) { [weak self] _ in
+            self?.removeCollectionPage(route: route, page: page)
+        }
+        action.subtitle = "Restore it from Edit chapter"
+        return [action]
+    }
+
+    private func removeCollectionPage(route: MCReaderSequence.Route, page: Int) {
+        let store = MCCollectionStore.shared
+        // The route may predate an earlier removal in this session; read the live selection.
+        let live = store.library.entry(route.entryID)?.slots.first { $0.id == route.slotID }?.preferred
+        guard live?.id.uuidString == route.displayChapter.key else {
+            presentCollectionAlert("Page not removed", "Only the chapter’s main version can have pages removed.")
+            return
+        }
+        let sourcePage = live?.pageSelection == nil ? page : live?.pageSelection?.sourcePage(for: page)
+        guard let sourcePage else { return }
+        do {
+            try store.change { state in
+                try state.library.removePage(entryID: route.entryID, slotID: route.slotID, sourcePage: sourcePage)
+            }
+        } catch {
+            presentCollectionAlert("Page not removed", error.localizedDescription)
+            return
+        }
+        collectionSequence?.refreshPageSelections(store: store)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        // Reopens the chapter on the page that took the removed one's place.
+        if chapter.key != route.displayChapter.key { setChapter(route.displayChapter) }
+        reader?.setChapter(chapter, startPage: page)
+    }
+
+    private func presentCollectionAlert(_ title: String, _ message: String) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        present(alert, animated: true)
     }
 
     func collectionCoverActions(image: UIImage, chapterKey: String, imageURL: String?) -> [UIAction] {

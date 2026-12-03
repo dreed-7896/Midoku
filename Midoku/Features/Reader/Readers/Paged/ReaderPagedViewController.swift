@@ -1334,6 +1334,7 @@ extension ReaderPagedViewController: UIContextMenuInteractionDelegate {
             }
 
             var actions = [shareAction, saveToPhotosAction, reloadAction]
+            var pageActions: [UIAction] = []
             if #available(iOS 18.0, *), pageView.image != nil {
                 actions.insert(UIAction(title: "Translate", image: UIImage(systemName: "character.bubble")) { [weak self] _ in
                     guard let self else { return }
@@ -1344,10 +1345,12 @@ extension ReaderPagedViewController: UIContextMenuInteractionDelegate {
                let index = self.pageViewControllers.firstIndex(where: { $0.pageView?.imageView == pageView }),
                let page = self.pageViewControllers[index].page {
                 if page.type == .imagePage {
+                    let pageNumber = self.actualPageIndex(from: self.pageIndex(from: index))
                     if let bookmark = self.delegate?.bookmarkPanelAction(image: image, chapterKey: page.chapterId,
-                                                       page: self.actualPageIndex(from: self.pageIndex(from: index))) {
+                                                       page: pageNumber) {
                         actions.insert(bookmark, at: 0)
                     }
+                    pageActions = self.delegate?.collectionPageActions(chapterKey: page.chapterId, page: pageNumber) ?? []
                 }
                 actions += self.delegate?.collectionCoverActions(
                     image: image,
@@ -1392,6 +1395,10 @@ extension ReaderPagedViewController: UIContextMenuInteractionDelegate {
                 }
             }
 
+            if !pageActions.isEmpty {
+                return UIMenu(title: "", children: [UIMenu(title: "", options: .displayInline, children: actions),
+                                                    UIMenu(title: "", options: .displayInline, children: pageActions)])
+            }
             return UIMenu(title: "", children: actions)
         })
     }

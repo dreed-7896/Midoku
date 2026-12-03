@@ -110,20 +110,127 @@ struct MDSquareAction: View {
     let systemImage: String
     let label: String
     var active = false
+    /// Shows a spinner in place of the symbol while the action runs.
     var spinning = false
+    var badge: Int?
     var action: () -> Void = {}
     var onHold: (() -> Void)?
 
     var body: some View {
-        MDIconBox(systemImage: systemImage, active: active, size: 56)
-            .rotationEffect(.degrees(spinning ? 360 : 0))
-            .animation(spinning ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default, value: spinning)
-            .onTapGesture(perform: action)
-            .onLongPressGesture(minimumDuration: 0.45) { onHold?() }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(label)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { action() }
+        let button = Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            MDIconBox(systemImage: systemImage, active: active, badge: badge, size: 56)
+                .overlay {
+                    if spinning {
+                        ZStack {
+                            Color.mdS1.padding(1)
+                            MDSpinner(size: 18)
+                        }
+                        .transition(.opacity)
+                    }
+                }
+                .animation(.easeOut(duration: 0.2), value: spinning)
+        }
+        .buttonStyle(MDPressScale())
+        .accessibilityLabel(label)
+        .accessibilityValue(spinning ? "In progress" : "")
+        if let onHold {
+            button
+                .highPriorityGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    onHold()
+                })
+                .accessibilityAction(named: "More options") { onHold() }
+        } else {
+            button
+        }
+    }
+}
+
+/// Pressed buttons dim and shrink slightly, so a tap always shows it landed.
+struct MDPressScale: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// A short status line that slides up from the bottom and goes away by itself.
+struct MDToastMessage: Equatable, Identifiable {
+    enum Tone { case neutral, busy, done, error }
+    let id = UUID()
+    var text: String
+    var systemImage = "info.circle"
+    var tone: Tone = .neutral
+
+    static func busy(_ text: String) -> Self { .init(text: text, tone: .busy) }
+    static func done(_ text: String, systemImage: String = "checkmark") -> Self { .init(text: text, systemImage: systemImage, tone: .done) }
+    static func error(_ text: String) -> Self { .init(text: text, systemImage: "exclamationmark.triangle", tone: .error) }
+}
+
+extension View {
+    /// Shows `message` along the bottom edge; busy messages stay until replaced, others for a few seconds.
+    func mdToast(_ message: Binding<MDToastMessage?>) -> some View {
+        modifier(MDToastModifier(message: message))
+    }
+}
+
+private struct MDToastModifier: ViewModifier {
+    @Binding var message: MDToastMessage?
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .bottom) {
+            if let current = message {
+                MDToastView(message: current)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .onTapGesture { message = nil }
+                    .task(id: current.id) {
+                        guard current.tone != .busy else { return }
+                        try? await Task.sleep(for: .seconds(current.tone == .error ? 4 : 2.6))
+                        if message?.id == current.id { message = nil }
+                    }
+            }
+        }
+        .animation(.snappy(duration: 0.3), value: message)
+    }
+}
+
+private struct MDToastView: View {
+    let message: MDToastMessage
+
+    private var rule: Color {
+        switch message.tone {
+            case .neutral: .mdLine2
+            case .busy: .mdAccent
+            case .done: Color(uiColor: MDColor.mint)
+            case .error: Color(uiColor: MDColor.amber)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if message.tone == .busy {
+                MDSpinner(size: 14)
+            } else {
+                Image(systemName: message.systemImage).font(.system(size: 14, weight: .semibold)).foregroundStyle(rule)
+            }
+            Text(message.text).font(.mdSystem(size: 14, weight: .medium)).foregroundStyle(Color.mdText).lineLimit(2)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 48)
+        .background(Color.mdS2)
+        .overlay(Rectangle().strokeBorder(Color.mdLine2, lineWidth: 1))
+        .overlay(alignment: .leading) { Rectangle().fill(rule).frame(width: 3) }
+        .shadow(color: .black.opacity(0.45), radius: 14, y: 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.updatesFrequently)
     }
 }
 

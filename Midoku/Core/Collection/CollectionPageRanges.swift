@@ -110,10 +110,19 @@ nonisolated extension MCLibraryState {
         let original = old?.originalEdits ?? base.edits
         let baseTitle = original.title ?? chapter(variant.chapterID)?.record.title ?? "Chapter"
         let siblingIDs = Set(siblings.map(\.id))
+        // Removing or restoring pages of an unsplit chapter keeps its edits and read state.
+        let pagesOnly = ranges.isEmpty && (old?.ranges.isEmpty ?? true)
+        let wasRead = isRead(slot)
         let replacements: [MCChapterSlot] = (0..<max(1, ranges.count)).map { part in
             var result = (ranges.isEmpty ? siblings.first : siblings.first(where: { ($0.preferred?.pageSelection?.part ?? 0) == part })) ?? MCChapterSlot(variant: MCChapterVariant(chapterID: variant.chapterID))
-            result.completionOverride = false
-            if ranges.isEmpty {
+            if pagesOnly {
+                result.completionOverride = excluded.isEmpty ? (wasRead ? true : nil) : wasRead
+            } else {
+                result.completionOverride = false
+            }
+            if pagesOnly {
+                // Keeps the chapter's current edits.
+            } else if ranges.isEmpty {
                 result.variants[0].edits = original
             } else if result.preferred?.pageSelection == nil {
                 result.variants[0].edits = original
@@ -140,4 +149,50 @@ nonisolated extension MCLibraryState {
         }
         return replacements.first(where: { $0.id == slotID })?.id ?? replacements[0].id
     }
+}
+
+nonisolated extension MCChapterPageSelection {
+    /// Source pages left out, merged into sorted ranges.
+    static func merged(_ ranges: [MCPageRange]) -> [MCPageRange] {
+        var result: [MCPageRange] = []
+        for range in ranges.sorted(by: { $0.start < $1.start }) {
+            if let last = result.last, last.end.map({ range.start <= $0 + 1 }) ?? true {
+                if last.end != nil { result[result.count - 1].end = range.end.map { max($0, last.end!) } }
+            } else {
+                result.append(range)
+            }
+        }
+        return result
+    }
+}
+
+nonisolated extension MCLibraryState {
+    /// Leaves one source page out of a chapter, keeping any split. Restore it from Edit chapter.
+    mutating func removePage(entryID: UUID, slotID: UUID, sourcePage: Int) throws {
+        guard let slot = entry(entryID)?.slots.first(where: { $0.id == slotID }), let variant = slot.preferred else { throw MCLibraryFailure.missing }
+        guard slot.variants.count == 1 else { throw MCPageEditError.variants }
+        let selection = variant.pageSelection
+        let excluded = MCChapterPageSelection.merged((selection?.excluded ?? []) + [MCPageRange(start: sourcePage, end: sourcePage)])
+        try setChapterPages(entryID: entryID, slotID: slotID, ranges: selection?.ranges ?? [], excluded: excluded)
+    }
+
+    /// Puts removed source pages back. Nil restores every removed page.
+    mutating func restorePages(entryID: UUID, slotID: UUID, _ pages: MCPageRange?) throws {
+        guard let variant = entry(entryID)?.slots.first(where: { $0.id == slotID })?.preferred,
+              let selection = variant.pageSelection else { throw MCLibraryFailure.missing }
+        var excluded: [MCPageRange] = []
+        if let pages {
+            for range in selection.excluded {
+                // Keeps the parts of each range outside the restored pages.
+                if pages.start > range.start { excluded.append(MCPageRange(start: range.start, end: min(range.end ?? Int.max, pages.start - 1))) }
+                if let end = pages.end, (range.end ?? Int.max) > end { excluded.append(MCPageRange(start: max(range.start, end + 1), end: range.end)) }
+            }
+        }
+        try setChapterPages(entryID: entryID, slotID: slotID, ranges: selection.ranges, excluded: MCChapterPageSelection.merged(excluded))
+    }
+}
+
+nonisolated enum MCPageEditError: LocalizedError {
+    case variants
+    var errorDescription: String? { "This chapter has alternate versions. Separate them before removing pages." }
 }

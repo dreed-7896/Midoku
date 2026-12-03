@@ -587,6 +587,11 @@ struct MCCollectionRootView: View {
             }
             .mcErrors(store)
             .navigationDestination(for: UUID.self) { MCEntryView(entryID: $0) }
+            .onReceive(NotificationCenter.default.publisher(for: .openLibraryEntry)) { note in
+                guard let id = note.object as? UUID, store.library.entry(id) != nil else { return }
+                selecting = false
+                if path != [id] { path = [id] }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .libraryTabReselected)) { _ in
                 if !path.isEmpty {
                     path.removeAll()

@@ -550,11 +550,6 @@ extension MangaManager {
             CoreDataManager.shared.getLibraryManga(category: category, context: context).compactMap { $0.manga?.toManga() }
         }
 
-        // ensure there are manga to update
-        guard !allManga.isEmpty else {
-            return
-        }
-
         // check if connected to wi-fi
         if
             !skipReachabilityCheck,
@@ -564,11 +559,23 @@ extension MangaManager {
             return
         }
 
+        // The personal library refreshes its own titles; this pass only covers titles it doesn't manage.
+        if category == nil {
+            await refreshStarted?()
+            await MCCollectionStore.shared.refresh()
+        }
+
+        // ensure there are manga to update
+        guard !allManga.isEmpty else {
+            AppSettings.library.lastUpdated.set(Date.now)
+            return
+        }
+
         let skipOptions = forceAll ? [] : AppSettings.library.skipTitles.get()
         let excludedCategories = forceAll ? [] : AppSettings.library.excludedUpdateCategories.get().filter { $0 != category }
         let updateMetadata = forceAll || AppSettings.library.refreshMetadata.get()
 
-        await refreshStarted?()
+        if category != nil { await refreshStarted?() }
 
         let allLoadedSourceKeys = await Set(SourceManager.shared.getLoadedSources().map { $0.key })
 

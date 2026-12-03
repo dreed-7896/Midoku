@@ -62,6 +62,8 @@ extension Notification.Name {
     static let filterExternalSources = Self("filterExternalSources")
 
     static let libraryTabReselected = Self("libraryTabReselected")
+    /// Opens a library title on the Library tab's stack; `object` is its UUID, `userInfo["resume"]` opens the reader on top.
+    static let openLibraryEntry = Self("openLibraryEntry")
 
     // reader
     static let readerShowingBars = Self("readerShowingBars")

@@ -114,6 +114,12 @@ nonisolated struct MCMangaDetails: Codable, Sendable, Identifiable {
 }
 
 nonisolated struct MCChapterRecord: Codable, Sendable, Identifiable {
+    /// The extension's name for the chapter, or "Chapter N" when it gives none.
+    var displayName: String {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty { return name }
+        return number.flatMap { $0.isEmpty ? nil : "Chapter \($0)" } ?? "Chapter"
+    }
     let id: String
     let title: String
     /// Exact source text; never use floating point for chapter identity or ordering.

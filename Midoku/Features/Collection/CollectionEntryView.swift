@@ -1,4 +1,5 @@
 import AidokuRunner
+import Combine
 import SafariServices
 import SwiftUI
 
@@ -142,6 +143,16 @@ struct MCEntryCategoryPresenter: UIViewControllerRepresentable {
     }
 }
 
+/// A title the continue-reading card asked to resume; its page opens the reader once it shows.
+@MainActor enum MCPendingResume {
+    static var entryID: UUID?
+    static func take(_ id: UUID) -> Bool {
+        guard entryID == id else { return false }
+        entryID = nil
+        return true
+    }
+}
+
 struct MCEntryView: View {
     let entryID: UUID
     @Environment(\.dismiss) private var dismiss
@@ -178,6 +189,11 @@ struct MCEntryView: View {
     @State private var rowsCache = MCEntryRowsCache()
     @State private var batchEditing: MCBatchSelection?
     @State private var chapterFilter = MCEntryChapterFilter.all
+    @State private var toast: MDToastMessage?
+    @State private var refreshingEntry = false
+    /// Download state of this title's chapters, by physical chapter; chapters with none are left out.
+    @State private var downloadStates: [ChapterIdentifier: DownloadStatus] = [:]
+    @State private var downloadRevision = 0
     private var entry: MCPersonalEntry? { store.library.entry(entryID) }
     private var grid: Bool { entry?.chapterGridOverride ?? defaultChapterGrid }
     private var chapterGridOverride: Binding<Bool?> {
@@ -327,7 +343,7 @@ struct MCEntryView: View {
                 }
                 .background(Color.mdBg)
                 .toolbarBackground(.hidden, for: .navigationBar)
-                .mcRefreshable { await store.refresh(entryID: entryID) }
+                .mcRefreshable { await refreshEntry() }
                 .navigationTitle("").navigationBarTitleDisplayMode(.inline)
                 .toolbar(.hidden, for: .navigationBar)
                         } else { UnavailableView("Entry unavailable", systemImage: "book.closed") }
@@ -392,6 +408,23 @@ struct MCEntryView: View {
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewportSize = $0 }
         .onChange(of: slots.map(\.id)) { _, ids in selected.formIntersection(ids) }
         .onAppear { bookmarkedSlotIDs = MCPanelBookmarks.bookmarkedSlotIDs }
+        .mdToast($toast)
+        .task(id: "\(store.revision)-\(downloadRevision)") { await reloadDownloadStates() }
+        .onReceive(Publishers.MergeMany(Self.downloadEvents.map { NotificationCenter.default.publisher(for: $0) })
+            .debounce(for: .milliseconds(300), scheduler: RunLoop.main)) { _ in
+            downloadRevision += 1
+        }
+        .task {
+            guard MCPendingResume.take(entryID) else { return }
+            // Let the push finish before the reader goes on top of it.
+            try? await Task.sleep(for: .milliseconds(450))
+            await resume()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openLibraryEntry)) { note in
+            guard note.object as? UUID == entryID, MCPendingResume.take(entryID) else { return }
+            reader = nil
+            Task { await resume() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: MCPanelBookmarks.changed)) { _ in
             bookmarkedSlotIDs = MCPanelBookmarks.bookmarkedSlotIDs
         }
@@ -486,7 +519,10 @@ struct MCEntryView: View {
                     Menu {
                         Button("Mark read", systemImage: "checkmark") { store.setRead(entryID: entryID, slotIDs: selected, read: true) }
                         Button("Mark unread", systemImage: "circle") { store.setRead(entryID: entryID, slotIDs: selected, read: false) }
-                        Button("Download", systemImage: "arrow.down.to.line") { download(slotIDs: selected) }
+                        Button("Download", systemImage: "arrow.down.to.line") {
+                            queueDownloads(slots.filter { selected.contains($0.id) })
+                            selected.removeAll(); selecting = false
+                        }
                         Button("Rename & renumber…", systemImage: "textformat.123") {
                             batchEditing = MCBatchSelection(slotIDs: slots.map(\.id).filter { selected.contains($0) })
                         }
@@ -511,18 +547,98 @@ struct MCEntryView: View {
         }
     }
 
-    private func download(slotIDs: Set<UUID>) {
+    /// The physical chapter a slot reads, for downloads and progress.
+    private func chapterIdentifier(_ slot: MCChapterSlot) -> ChapterIdentifier? {
+        guard let variant = slot.preferred, let chapter = store.library.chapter(variant.chapterID),
+              let sourceKey = store.snapshot.connections.first(where: { $0.id == chapter.identity.listing.connectionID })?.sourceKey
+        else { return nil }
+        return ChapterIdentifier(sourceKey: sourceKey, mangaKey: chapter.identity.listing.externalID, chapterKey: chapter.identity.externalID)
+    }
+
+    /// Queues the slots' chapters that aren't downloaded or queued yet, grouped by source title, and says what happened.
+    private func queueDownloads(_ slots: [MCChapterSlot]) {
+        if AppSettings.downloads.downloadOnlyOnWifi.get(), Reachability.getConnectionType() != .wifi {
+            toast = .error("Downloads are set to Wi‑Fi only. Connect to Wi‑Fi or change it in Settings.")
+            return
+        }
         var byManga: [String: (manga: AidokuRunner.Manga, chapters: [AidokuRunner.Chapter])] = [:]
-        for slot in slots where slotIDs.contains(slot.id) {
+        var order: [String] = []
+        var seen = Set<ChapterIdentifier>()
+        var present = 0, unavailable = 0
+        for slot in slots {
             guard let variant = slot.preferred, let chapter = store.library.chapter(variant.chapterID),
-                  let physical = store.physical(chapter.identity) else { continue }
+                  let physical = store.physical(chapter.identity), !physical.manga.isLocal(), !physical.chapter.locked else {
+                unavailable += 1
+                continue
+            }
+            let id = ChapterIdentifier(sourceKey: physical.manga.sourceKey, mangaKey: physical.manga.key, chapterKey: physical.chapter.key)
+            guard seen.insert(id).inserted else { continue }
+            switch DownloadManager.shared.getDownloadStatus(for: id) {
+                case .finished, .queued, .downloading:
+                    present += 1
+                    continue
+                default: break
+            }
             let key = physical.manga.sourceKey + "\u{0}" + physical.manga.key
+            if byManga[key] == nil { order.append(key) }
             byManga[key, default: (physical.manga, [])].chapters.append(physical.chapter)
         }
-        for group in byManga.values {
-            Task { await DownloadManager.shared.download(manga: group.manga, chapters: group.chapters) }
+        let queued = byManga.values.reduce(0) { $0 + $1.chapters.count }
+        if queued > 0 {
+            for key in order {
+                guard let group = byManga[key] else { continue }
+                Task { await DownloadManager.shared.download(manga: group.manga, chapters: group.chapters) }
+            }
+            toast = .done("Downloading \(queued) chapter\(queued == 1 ? "" : "s")", systemImage: "arrow.down.to.line")
+            downloadRevision += 1
+        } else if present > 0 {
+            toast = .done(present == 1 ? "Already downloaded" : "All \(present) chapters are downloaded or queued", systemImage: "checkmark")
+        } else if unavailable > 0 {
+            toast = .error("These chapters can't be downloaded")
+        } else {
+            toast = .done("No unread chapters to download", systemImage: "checkmark")
         }
     }
+
+    private func downloadUnread() {
+        queueDownloads(store.library.flattenedChapters(entryID: entryID).map(\.slot).filter { !store.library.isRead($0) })
+    }
+
+    /// Checks the sources for this title (and the titles inside it), then says what changed.
+    private func refreshEntry() async {
+        guard !refreshingEntry else { return }
+        refreshingEntry = true
+        defer { refreshingEntry = false }
+        let before = Set(store.library.flattenedChapters(entryID: entryID).compactMap { $0.slot.preferred?.chapterID })
+        toast = .busy(store.isRefreshing ? "Waiting for the library refresh…" : "Checking sources for new chapters…")
+        await store.refresh(entryID: entryID)
+        guard store.error == nil else { toast = nil; return }
+        let after = Set(store.library.flattenedChapters(entryID: entryID).compactMap { $0.slot.preferred?.chapterID })
+        let added = after.subtracting(before).count
+        toast = added > 0
+            ? .done("\(added) new chapter\(added == 1 ? "" : "s")", systemImage: "sparkles")
+            : .done("Up to date · no new chapters")
+    }
+
+    private func reloadDownloadStates() async {
+        let ids = Set(store.library.flattenedChapters(entryID: entryID).compactMap { chapterIdentifier($0.slot) })
+        guard !ids.isEmpty else { downloadStates = [:]; return }
+        let states = await Task.detached(priority: .utility) {
+            var result: [ChapterIdentifier: DownloadStatus] = [:]
+            for id in ids {
+                let status = DownloadManager.shared.getDownloadStatus(for: id)
+                if status != .none { result[id] = status }
+            }
+            return result
+        }.value
+        guard !Task.isCancelled else { return }
+        if states != downloadStates { downloadStates = states }
+    }
+
+    private static let downloadEvents: [Notification.Name] = [
+        .downloadsQueued, .downloadFinished, .downloadFailed, .downloadRemoved,
+        .downloadsRemoved, .downloadCancelled, .downloadsCancelled
+    ]
 
     /// The header names a single creator: the main artist, or the main author when no artist is known.
     private func mainCreator(_ entry: MCPersonalEntry) -> String {
@@ -609,19 +725,17 @@ struct MCEntryView: View {
         let subtitle = next.flatMap { $0.preferred }.map { store.library.chapterDisplayTitle($0) } ?? (total > 0 ? "\(total) chapters read" : nil)
         return HStack(spacing: 8) {
             MDResumeButton(title: title, subtitle: subtitle, systemImage: next == nil && total > 0 ? "checkmark" : "play.fill", disabled: total == 0) {
-                Task {
-                    guard let slotID = await store.resumeSlot(entryID: entryID),
-                          let slot = store.library.flattenedChapters(entryID: entryID).first(where: { $0.slot.id == slotID })?.slot else { return }
-                    open(slot)
-                }
+                Task { await resume() }
             }
             MDSquareAction(systemImage: "bookmark.fill", label: "Remove from library; hold to edit status and categories", active: true,
                            action: { confirmRemove = true }, onHold: { categoryEntry = MCID(id: entryID) })
-            MDSquareAction(systemImage: "arrow.down.to.line", label: "Download unread chapters") {
-                download(slotIDs: Set(slots.filter { !store.library.isRead($0) }.map(\.id)))
+            let downloading = downloadStates.values.filter { $0 == .queued || $0 == .downloading }.count
+            MDSquareAction(systemImage: "arrow.down.to.line", label: "Download unread chapters",
+                           active: downloading > 0, badge: downloading > 0 ? downloading : nil) {
+                downloadUnread()
             }
-            MDSquareAction(systemImage: "arrow.clockwise", label: "Refresh entry", spinning: store.isRefreshing) {
-                Task { await store.refresh(entryID: entryID) }
+            MDSquareAction(systemImage: "arrow.clockwise", label: "Refresh entry", spinning: refreshingEntry || store.isRefreshing) {
+                Task { await refreshEntry() }
             }
         }
     }
@@ -644,7 +758,7 @@ struct MCEntryView: View {
             })
             .accessibilityAction(named: "Edit status and categories") { categoryEntry = MCID(id: entryID) }
             .accessibilityLabel("Remove from library; hold to edit status and categories")
-            Button { Task { await store.refresh(entryID: entryID) } } label: { coverActionIcon("arrow.clockwise") }
+            Button { Task { await refreshEntry() } } label: { coverActionIcon("arrow.clockwise") }
                 .disabled(store.isRefreshing).accessibilityLabel("Refresh entry")
             if let url = entryWebURL(entry) {
                 Button { webPage = MCWebPage(url: url) } label: { coverActionIcon("safari") }
@@ -801,10 +915,17 @@ struct MCEntryView: View {
         rows.append(MDActionRow(systemImage: "circle.dashed", title: "Unread all next", detail: "\(next.count) chapters", disabled: next.isEmpty) {
             store.setRead(entryID: entryID, slotIDs: next, read: false)
         })
-        rows.append(MDActionRow(systemImage: "arrow.down.circle", title: "Download") {
-            guard let variant = slot.preferred, let chapter = store.library.chapter(variant.chapterID), let physical = store.physical(chapter.identity) else { return }
-            Task { await DownloadManager.shared.download(manga: physical.manga, chapters: [physical.chapter]) }
-        })
+        if let id = chapterIdentifier(slot), downloadStates[id] == .finished {
+            rows.append(MDActionRow(systemImage: "trash.circle", title: "Delete download") {
+                Task {
+                    await DownloadManager.shared.delete(chapters: [id])
+                    downloadRevision += 1
+                }
+                toast = .done("Download deleted", systemImage: "trash")
+            })
+        } else {
+            rows.append(MDActionRow(systemImage: "arrow.down.circle", title: "Download") { queueDownloads([slot]) })
+        }
         if slot.variants.count > 1 {
             for variant in slot.variants {
                 let origin = store.library.chapter(variant.chapterID)
@@ -883,6 +1004,7 @@ struct MCEntryView: View {
                     .padding(.horizontal, 5).frame(height: 18).background(Color.white.opacity(0.12))
                 }
                 if bookmarkedSlotIDs.contains(slot.id) { MDFlag(systemImage: "bookmark.fill", accent: true) }
+                if !selecting, let id = chapterIdentifier(slot), let status = downloadStates[id] { downloadMark(status) }
                 if selecting { MDCheck(on: selected.contains(slot.id)) }
             }
         }
@@ -905,6 +1027,19 @@ struct MCEntryView: View {
         .frame(height: 18)
         .background(.black.opacity(0.6))
         .accessibilityLabel("Read")
+    }
+
+    @ViewBuilder private func downloadMark(_ status: DownloadStatus) -> some View {
+        switch status {
+            case .finished:
+                MDFlag(systemImage: "arrow.down.circle.fill").accessibilityLabel("Downloaded")
+            case .queued, .downloading:
+                MDSpinner(size: 12).frame(width: 22, height: 22).accessibilityLabel("Downloading")
+            case .failed:
+                MDFlag(systemImage: "exclamationmark.triangle.fill", accent: true).accessibilityLabel("Download failed")
+            default:
+                EmptyView()
+        }
     }
 
     private var bookmarkMark: some View {
@@ -935,6 +1070,15 @@ struct MCEntryView: View {
                 }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func resume() async {
+        guard let slotID = await store.resumeSlot(entryID: entryID),
+              let slot = store.library.flattenedChapters(entryID: entryID).first(where: { $0.slot.id == slotID })?.slot else {
+            store.error = "No chapters are available to read."
+            return
+        }
+        open(slot)
     }
 
     private func open(_ slot: MCChapterSlot, startPage: Int? = nil, showPanels: Bool = false) {
