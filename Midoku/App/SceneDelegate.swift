@@ -69,6 +69,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         contentHideView.removeFromSuperview()
         // Coming back after the update interval has passed refreshes the library, like a fresh launch.
         Task { await MangaManager.shared.scheduleLibraryRefresh() }
+        Task { await SourceManager.shared.reloadSourceListsIfStale() }
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {

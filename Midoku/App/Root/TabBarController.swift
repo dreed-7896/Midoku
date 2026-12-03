@@ -175,6 +175,13 @@ class TabBarController: UITabBarController {
         #endif
         setSourcesBadge(updateCount)
 
+        // Recounts extension updates whenever the source lists reload, even if Sources was never opened.
+        NotificationCenter.default.publisher(for: .updateSourceLists)
+            .sink { [weak self] _ in
+                Task { @MainActor in await self?.recountSourceUpdates() }
+            }
+            .store(in: &cancellables)
+
         NotificationCenter.default.publisher(for: .init(AppSettings.general.incognitoMode.key))
             .sink { [weak self] _ in
                 self?.updateFrame(animated: true)
@@ -758,6 +765,17 @@ extension TabBarController {
         refreshCustomTabBar(animated: false)
         // SwiftUI can finish detaching a reader after it reports; check again once it settles.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.refreshCustomTabBar(animated: true) }
+    }
+
+    private func recountSourceUpdates() async {
+        let model = BrowseViewModel()
+        await model.loadInstalledSources()
+        await model.loadExternalSources()
+        model.loadUpdates()
+        let count = model.updatesSources.count
+        AppSettings.browse.updateCount.set(count)
+        setSourcesBadge(count)
+        NotificationCenter.default.post(name: .init(AppSettings.browse.updateCount.key), object: count)
     }
 
     func setSourcesBadge(_ count: Int) {

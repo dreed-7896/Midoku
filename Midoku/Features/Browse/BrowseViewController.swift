@@ -226,6 +226,7 @@ class BrowseViewController: UIViewController, MDBarlessScreen {
         let updateCount = model.updates.count
         AppSettings.browse.updateCount.set(updateCount)
         (tabBarController as? TabBarController)?.setSourcesBadge(updateCount)
+        NotificationCenter.default.post(name: .init(AppSettings.browse.updateCount.key), object: updateCount)
     }
 
     func showLegacySourceListNotice() {

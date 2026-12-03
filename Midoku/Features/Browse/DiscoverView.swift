@@ -712,6 +712,9 @@ struct MCDiscoverView: View {
         .background(Color.mdBg)
         .refreshable { await model.reload() }
         .onAppear { extensionUpdates = AppSettings.browse.updateCount.get() }
+        .onReceive(NotificationCenter.default.publisher(for: .init(AppSettings.browse.updateCount.key)).receive(on: RunLoop.main)) { _ in
+            extensionUpdates = AppSettings.browse.updateCount.get()
+        }
         .midokuAccent()
     }
 

@@ -44,6 +44,8 @@ actor SourceManager {
     private var sourceListLoadGeneration = 0
 
     var sourceListLoadFinished = false
+    /// When the source lists last finished loading.
+    private var sourceListsLoadedAt: Date?
 
     private init() {
         sourceListURLs = AppSettings.browse.sourceLists.get()
@@ -121,6 +123,14 @@ extension SourceManager {
 extension SourceManager {
     func waitForSourceListsLoad() async {
         await loadSourceListsTask?.value
+    }
+
+    /// Reloads the lists when they're older than `interval`, so extension updates show up
+    /// without relaunching after the app was in the background.
+    func reloadSourceListsIfStale(interval: TimeInterval = 30 * 60) {
+        guard loadSourceListsTask == nil, let loadedAt = sourceListsLoadedAt,
+              Date().timeIntervalSince(loadedAt) > interval else { return }
+        startSourceListsReload()
     }
 
     func startSourceListsReload(skipUpdateNotification: Bool = false) {
@@ -216,6 +226,7 @@ extension SourceManager {
         await loadSourceListLanguages()
 
         sourceListLoadFinished = true
+        sourceListsLoadedAt = Date()
         loadSourceListsTask = nil
 
         finishSourceListStreams(generation: generation)
