@@ -172,6 +172,7 @@ struct MCEntryView: View {
     @State private var addingChapter: MCID?
     @State private var reader: MCReaderSheet?
     @State private var showBookmarks = false
+    @State private var showPanelOverview = false
     @State private var selectedBookmark: MCPanelBookmark?
     @State private var bookmarkedSlotIDs = MCPanelBookmarks.bookmarkedSlotIDs
     @State private var showReorder = false
@@ -383,6 +384,7 @@ struct MCEntryView: View {
             }
         }
         .modifier(MCReaderPresentation(sheet: $reader))
+        .navigationDestination(isPresented: $showPanelOverview) { MCPanelOverviewView(entryID: entryID) }
         .confirmationDialog("Remove this entry from library?", isPresented: $confirmRemove) {
             if !store.library.descendantIDs(of: entryID).isEmpty {
                 Button("Remove title, keep nested titles in library", role: .destructive) {
@@ -504,6 +506,7 @@ struct MCEntryView: View {
                             MDChip(title: filter.title, count: count(for: filter), active: chapterFilter == filter, large: false)
                         }
                     }
+                    Button { showPanelOverview = true } label: { MDChip(title: "Panel overview", active: false, systemImage: "square.grid.3x3", large: false, dashed: true) }
                     Button { showBookmarks = true } label: { MDChip(title: "Page bookmarks", active: false, systemImage: "bookmark", large: false, dashed: true) }
                 }.buttonStyle(.plain)
             }

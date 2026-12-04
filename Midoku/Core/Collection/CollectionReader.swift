@@ -171,6 +171,30 @@ enum MCPanelBookmarks {
             chapterNumber: store.library.number(variant).flatMap(Float.init), page: 1, preview: nil, kind: .chapter))
     }
 
+    /// A panel bookmark for a page of a personal chapter, outside the reader. The page counts
+    /// the slot's visible pages, as the reader does; the physical chapter is saved with it.
+    static func addPanel(entryID: UUID, slotID: UUID, page: Int, image: UIImage?, store: MCCollectionStore? = nil) throws {
+        let store = store ?? .shared
+        let rootID = store.library.ancestorIDs(of: entryID).last ?? entryID
+        guard page > 0, let entry = store.library.entry(entryID), let root = store.library.entry(rootID),
+              let slot = entry.slots.first(where: { $0.id == slotID }), let variant = slot.preferred,
+              let chapter = store.library.chapter(variant.chapterID), let physical = store.physical(chapter.identity)
+        else { throw MCLibraryFailure.missing }
+        add(.init(id: UUID(), titleKey: rootID.uuidString, title: store.library.title(root), slotID: slot.id,
+            sourceKey: physical.manga.sourceKey, mangaKey: physical.manga.key, chapterKey: physical.chapter.key,
+            chapterTitle: store.library.chapterDisplayTitle(variant),
+            chapterNumber: store.library.number(variant).flatMap(Float.init), page: page,
+            preview: image.flatMap(previewData), sourcePage: variant.pageSelection?.sourcePage(for: page) ?? page))
+    }
+
+    static func previewData(_ image: UIImage) -> Data? {
+        guard image.size.width > 0, image.size.height > 0 else { return nil }
+        let size = CGSize(width: 160, height: max(1, min(240, 160 * image.size.height / image.size.width)))
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }.jpegData(compressionQuality: 0.55)
+    }
+
     static func reader(for bookmark: MCPanelBookmark, store: MCCollectionStore? = nil) throws -> MCReaderSheet {
         let store = store ?? .shared
         guard let connection = store.snapshot.connections.first(where: { $0.sourceKey == bookmark.sourceKey }),
@@ -220,13 +244,7 @@ extension ReaderViewController {
         let identity = route?.identifier ?? ChapterIdentifier(sourceKey: manga.sourceKey,
             mangaKey: manga.key, chapterKey: chapterKey)
         let display = route?.displayChapter ?? chapter
-        let preview = image.flatMap { image -> Data? in
-            guard image.size.width > 0, image.size.height > 0 else { return nil }
-            let size = CGSize(width: 160, height: max(1, min(240, 160 * image.size.height / image.size.width)))
-            return UIGraphicsImageRenderer(size: size).image { _ in
-                image.draw(in: CGRect(origin: .zero, size: size))
-            }.jpegData(compressionQuality: 0.55)
-        }
+        let preview = image.flatMap(MCPanelBookmarks.previewData)
         MCPanelBookmarks.add(.init(id: UUID(), titleKey: collectionSequence?.entryID.uuidString ?? "\(manga.sourceKey):\(manga.key)",
             title: collectionSequence?.title ?? manga.title,
             slotID: route?.slotID,

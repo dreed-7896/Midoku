@@ -225,6 +225,7 @@ extension SettingsView {
                 }
             case "Advanced.clearNetworkCache":
                 var totalCacheSize = URLCache.shared.currentDiskUsage + MCArtworkCache.shared.diskSize + MCThumbnailCache.shared.diskSize
+                    + MCPanelOverviewCache.shared.diskSize
                 if let nukeCache = ImagePipeline.shared.configuration.dataCache as? DataCache {
                     totalCacheSize += nukeCache.totalSize
                 }
@@ -404,6 +405,7 @@ extension SettingsView {
     func clearNetworkCache() async {
         MCArtworkCache.shared.removeAll()
         MCThumbnailCache.shared.removeAll()
+        MCPanelOverviewCache.shared.removeAll()
         URLCache.shared.removeAllCachedResponses()
         HTTPCookieStorage.shared.removeCookies(since: Date.distantPast)
         await WKWebsiteDataStore.default().clearRecords()

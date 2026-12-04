@@ -17,6 +17,8 @@ private struct ReaderPanelGrid: View {
     let pages: [Page]
     let temporaryPageStore: ReaderTemporaryPageStore
     let select: (Int) -> Void
+    let bookmark: (Int, UIImage?) -> Void
+    @State private var images = ReaderPanelImages()
 
     var body: some View {
         NavigationStack {
@@ -25,13 +27,22 @@ private struct ReaderPanelGrid: View {
                     ForEach(pages.indices, id: \.self) { index in
                         Button { select(index + 1) } label: {
                             VStack(spacing: 4) {
-                                ReaderPanelThumbnail(page: pages[index], temporaryPageStore: temporaryPageStore)
+                                ReaderPanelThumbnail(page: pages[index], index: index, images: images, temporaryPageStore: temporaryPageStore)
                                     .frame(height: 150).clipped()
                                     .background(Color(uiColor: .secondarySystemBackground))
                                     .clipShape(RoundedRectangle(cornerRadius: 0))
                                 Text("\(index + 1)").font(.mdCaption).foregroundStyle(.secondary)
                             }
                         }.buttonStyle(.plain)
+                        .contextMenu {
+                            Button("Go to page \(index + 1)", systemImage: "book") {
+                                // Leave the sheet once the menu has finished closing.
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { select(index + 1) }
+                            }
+                            Button("Bookmark panel", systemImage: "bookmark") { bookmark(index + 1, images.image(index)) }
+                        } preview: {
+                            ReaderPanelPreview(image: images.image(index))
+                        }
                     }
                 }.padding(12)
             }
@@ -41,8 +52,45 @@ private struct ReaderPanelGrid: View {
     }
 }
 
+/// The images the grid's cells are showing, held weakly, for their long-press preview.
+private final class ReaderPanelImages {
+    private let table = NSMapTable<NSNumber, UIImage>.strongToWeakObjects()
+    func image(_ index: Int) -> UIImage? { table.object(forKey: NSNumber(value: index)) }
+    func set(_ image: UIImage?, at index: Int) {
+        if let image { table.setObject(image, forKey: NSNumber(value: index)) }
+        else { table.removeObject(forKey: NSNumber(value: index)) }
+    }
+}
+
+/// The page larger than its cell. A tall webtoon page keeps its top, as the cell does,
+/// and shows as much of it as fits.
+private struct ReaderPanelPreview: View {
+    let image: UIImage?
+
+    var body: some View {
+        if let image, image.size.width > 0, image.size.height > 0 {
+            let size = Self.size(for: image.size)
+            Image(uiImage: image).resizable().scaledToFill()
+                .frame(width: size.width, height: size.height, alignment: .top).clipped()
+        } else {
+            ProgressView().frame(width: 220, height: 300).background(Color(uiColor: .secondarySystemBackground))
+        }
+    }
+
+    private static func size(for imageSize: CGSize) -> CGSize {
+        let bounds = UIScreen.main.bounds
+        let maxWidth = min(bounds.width - 32, 560), maxHeight = bounds.height * 0.7
+        let aspect = imageSize.height / imageSize.width
+        if maxWidth * aspect <= maxHeight { return CGSize(width: maxWidth, height: maxWidth * aspect) }
+        if aspect <= 1.8 { return CGSize(width: maxHeight / aspect, height: maxHeight) }
+        return CGSize(width: maxWidth, height: maxHeight)
+    }
+}
+
 private struct ReaderPanelThumbnail: UIViewRepresentable {
     let page: Page
+    let index: Int
+    let images: ReaderPanelImages
     let temporaryPageStore: ReaderTemporaryPageStore
 
     final class Coordinator {
@@ -62,8 +110,11 @@ private struct ReaderPanelThumbnail: UIViewRepresentable {
         context.coordinator.task?.cancel()
         view.clearPage()
         context.coordinator.pageKey = key
+        let page = page, index = index, images = images
         context.coordinator.task = Task {
             _ = await view.setPage(page, sourceId: page.sourceId)
+            guard !Task.isCancelled else { return }
+            images.set(view.imageView.image, at: index)
         }
     }
 
@@ -526,7 +577,7 @@ extension ReaderViewController {
     @objc func openPanels() {
         guard !pages.isEmpty else { return }
         (reader as? ReaderWebtoonViewController)?.stopAutoScroll()
-        let grid = ReaderPanelGrid(pages: pages, temporaryPageStore: temporaryPageStore) { [weak self] page in
+        let grid = ReaderPanelGrid(pages: pages, temporaryPageStore: temporaryPageStore, select: { [weak self] page in
             guard let self else { return }
             self.dismiss(animated: true) {
                 if let webtoon = self.reader as? ReaderWebtoonViewController {
@@ -537,7 +588,11 @@ extension ReaderViewController {
                     self.reader?.setChapter(self.chapter, startPage: page)
                 }
             }
-        }
+        }, bookmark: { [weak self, pages = self.pages] page, image in
+            guard let self, pages.indices.contains(page - 1) else { return }
+            addPanelBookmark(image: image, chapterKey: pages[page - 1].chapterId, page: page)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        })
         let controller = UIHostingController(rootView: grid)
         if let sheet = controller.sheetPresentationController { sheet.detents = [.medium(), .large()] }
         present(controller, animated: true)
