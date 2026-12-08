@@ -30,6 +30,8 @@ extension SearchContentView {
         /// Pinned terms stay above recent searches and survive clearing history.
         @Published var pinned: [String] = []
         @Published var isLoading: Bool = false
+        /// Bumped to put the cursor in the search field (tapping the Search tab while on it).
+        @Published var focusRequest = 0
 
         static let maxHistoryEntries = 20
 

@@ -96,6 +96,27 @@ final class ReaderTranslationCoordinator: NSObject, ObservableObject {
         enqueue(surfaces.map { surface, _ in (surface.page, surface.imageView.image) })
     }
 
+    /// Turns translation on and translates the pages in view that have no translation yet
+    /// (the page menu's Translate).
+    func enableAndTranslate() {
+        setEnabled(true)
+        guard isEnabled else { return }
+        translateMissing(feedback: true)
+    }
+
+    /// Queues pages in view that have no translation, aren't being translated and haven't failed
+    /// (failed pages wait for Retry).
+    private func translateMissing(feedback: Bool) {
+        let busy = Set((activePages + queued + failedPages).map(\.locator))
+        let missing = surfaces.filter { surface, key in
+            let locator = locator(for: surface.page)
+            return record(for: key) == nil && pendingRecords[key] == nil && !activeKeys.contains(key)
+                && failures[key] == nil && failures[locator] == nil && !busy.contains(locator)
+        }
+        guard !missing.isEmpty else { return }
+        enqueue(missing.map { surface, _ in (surface.page, surface.imageView.image) }, feedback: feedback)
+    }
+
     /// Translates every page of the current chapter in one job, replacing saved translations.
     func translateChapter() {
         guard let pages = owner?.pages else { return }
@@ -105,7 +126,7 @@ final class ReaderTranslationCoordinator: NSObject, ObservableObject {
         enqueue(pages.map { ($0, shown[locator(for: $0)]) })
     }
 
-    private func enqueue(_ pages: [(page: Page, image: UIImage?)]) {
+    private func enqueue(_ pages: [(page: Page, image: UIImage?)], feedback: Bool = true) {
         guard isEnabled else { return }
         var known = Set((activePages + queued).map(\.locator))
         for (page, image) in pages where page.type == .imagePage && !page.isTextPage {
@@ -115,7 +136,7 @@ final class ReaderTranslationCoordinator: NSObject, ObservableObject {
             failedPages.removeAll { $0.locator == locator }
             queued.append(ReaderTranslationQueuedPage(page: page, locator: locator, image: image))
         }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if feedback { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
         startNextJob()
         render()
     }
@@ -145,8 +166,8 @@ final class ReaderTranslationCoordinator: NSObject, ObservableObject {
 
     private var providerKey: String {
         TranslationSettings.usesAPI
-            ? "api|\(TranslationSettings.endpoint)|\(TranslationSettings.model)"
-            : "apple-ja-en"
+            ? "api|\(TranslationSettings.endpoint)|\(TranslationSettings.model)|\(TranslationSettings.languagePair)"
+            : "apple|\(TranslationSettings.languagePair)"
     }
 
     private func key(page: Page, image: UIImage) -> String {
@@ -211,6 +232,8 @@ final class ReaderTranslationCoordinator: NSObject, ObservableObject {
             overlay.configure(record: record(for: key) ?? pendingRecords[key],
                               selectedID: selected?.key == key ? selected?.id : nil, showAll: showAll)
         }
+        // Pages coming into view translate on their own when the setting is on (the default on device).
+        if TranslationSettings.autoTranslate { translateMissing(feedback: false) }
         updateStatus()
     }
 
@@ -285,11 +308,47 @@ final class ReaderTranslationCoordinator: NSObject, ObservableObject {
                 finish(token: token, translations: [:], error: error.localizedDescription)
             }
         } else {
-            appleRequest = ReaderAppleTranslationRequest(token: token, regions: regions)
-            if appleConfiguration == nil {
-                appleConfiguration = TranslationSession.Configuration(source: Locale.Language(identifier: "ja"),
-                                                                      target: Locale.Language(identifier: "en"))
-            } else { appleConfiguration?.invalidate() }
+            await translateOnDevice(regions, token: token)
+        }
+    }
+
+    /// Apple's translation. Installed languages translate straight away; languages that need a
+    /// download go through the reader's session view, where the system asks to download them.
+    private func translateOnDevice(_ regions: [TranslationRegion], token: UUID) async {
+        let target = OnDeviceTranslation.target
+        let source = OnDeviceTranslation.source(for: regions.map(\.sourceText))
+        if let source, OnDeviceTranslation.sameLanguage(source, target) {
+            // Already in the language asked for: show the text as it is.
+            finish(token: token, translations: Dictionary(regions.map { ($0.id, $0.sourceText) }, uniquingKeysWith: { first, _ in first }), error: nil)
+            return
+        }
+        if let source {
+            switch await OnDeviceTranslation.readiness(from: source, to: target) {
+                case .unsupported:
+                    guard activeToken == token else { return }
+                    finish(token: token, translations: [:], error: "On-device translation can't translate \(OnDeviceTranslation.name(source)) into \(OnDeviceTranslation.name(target)). Choose other languages in translation options, or an online provider in Settings.")
+                    return
+                case .installed:
+                    do {
+                        let session = TranslationSession(installedSource: source, target: target)
+                        let translations = try await OnDeviceTranslation.translate(regions, session: session)
+                        guard !Task.isCancelled, activeToken == token else { return }
+                        finish(token: token, translations: translations, error: nil)
+                    } catch {
+                        guard !Task.isCancelled, activeToken == token else { return }
+                        finish(token: token, translations: [:], error: error.localizedDescription)
+                    }
+                    return
+                case .needsDownload:
+                    break
+            }
+        }
+        guard !Task.isCancelled, activeToken == token else { return }
+        appleRequest = ReaderAppleTranslationRequest(token: token, regions: regions)
+        if let current = appleConfiguration, current.source == source, current.target == target {
+            appleConfiguration?.invalidate()
+        } else {
+            appleConfiguration = TranslationSession.Configuration(source: source, target: target)
         }
     }
 
@@ -372,9 +431,15 @@ final class ReaderTranslationCoordinator: NSObject, ObservableObject {
             statusLabel.text = working == 1 ? "Translating 1 page… · keep reading" : "Translating \(working) pages… · keep reading"
         }
         else if records.count < surfaces.count {
-            statusLabel.text = "Not translated · translate this page, or the chapter in options"
+            statusLabel.text = TranslationSettings.autoTranslate
+                ? "Waiting for the page to load…"
+                : "Not translated · tap translate for this page, or the chapter in options"
         }
-        else if records.allSatisfy({ $0.regions.isEmpty }) { statusLabel.text = "No Japanese dialogue found" }
+        else if records.allSatisfy({ $0.regions.isEmpty }) {
+            statusLabel.text = TranslationSettings.sourceLanguage == TranslationSettings.automatic
+                ? "No dialogue found"
+                : "No \(TranslationSettings.displayName(TranslationSettings.sourceLanguage)) dialogue found · check the language in options"
+        }
         else { statusLabel.text = showAll ? "Tap a translation to select it" : "Tap marked text · swipe pages or scroll normally" }
         // While a dialogue is selected, the toolbar only steps through dialogues or closes the selection.
         let stepping = selected != nil

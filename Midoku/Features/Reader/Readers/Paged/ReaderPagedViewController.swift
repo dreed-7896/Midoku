@@ -1338,7 +1338,7 @@ extension ReaderPagedViewController: UIContextMenuInteractionDelegate {
             if #available(iOS 18.0, *), pageView.image != nil {
                 actions.insert(UIAction(title: "Translate", image: UIImage(systemName: "character.bubble")) { [weak self] _ in
                     guard let self else { return }
-                    (self.delegate as? ReaderViewController)?.translationCoordinator.setEnabled(true)
+                    (self.delegate as? ReaderViewController)?.translationCoordinator.enableAndTranslate()
                 }, at: 0)
             }
             if let image = pageView.image,

@@ -182,6 +182,38 @@ struct MangaDetailsHeaderView: View {
         }
     }
 
+    /// The languages the chapters are in, most common first; the extension's languages until chapters load.
+    private var chapterLanguages: [String] {
+        var counts: [String: (count: Int, first: Int)] = [:]
+        for (index, chapter) in (manga.chapters ?? chapters).enumerated() {
+            guard let code = chapter.language?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty else { continue }
+            counts[code, default: (0, index)].count += 1
+        }
+        if !counts.isEmpty {
+            return counts.sorted { $0.value.count != $1.value.count ? $0.value.count > $1.value.count : $0.value.first < $1.value.first }.map(\.key)
+        }
+        let selected = (source?.getSelectedLanguages() ?? []).filter { $0 != SourceLanguage.multi }
+        return selected.isEmpty ? (source?.languages ?? []).filter { $0 != SourceLanguage.multi } : selected
+    }
+
+    /// The Language tile: the main language, or the chapter language filter. With several languages,
+    /// tapping steps the chapter list through them and back to all.
+    private var languageFact: MDFact {
+        let languages = chapterLanguages
+        guard let first = languages.first else { return MDFact(label: "Language", value: "—") }
+        guard languages.count > 1 else { return MDFact(label: "Language", value: SourceLanguage.displayName(for: first)) }
+        let cycle = {
+            let index = langFilter.flatMap { languages.firstIndex(of: $0) }
+            langFilter = index.map { $0 + 1 < languages.count ? languages[$0 + 1] : nil } ?? languages[0]
+        }
+        if let langFilter {
+            return MDFact(label: "Language", value: SourceLanguage.displayName(for: langFilter), valueColor: .mdAccent,
+                          note: "filtered · tap for next", action: cycle)
+        }
+        return MDFact(label: "Language", value: SourceLanguage.displayName(for: first),
+                      note: "+\(languages.count - 1) more · tap to filter", action: cycle)
+    }
+
     /// The Resume button's two lines.
     private var readButtonLines: (String, String?) {
         if allChaptersLocked { return (NSLocalizedString("ALL_CHAPTERS_LOCKED"), nil) }
@@ -236,8 +268,7 @@ struct MangaDetailsHeaderView: View {
                 MDFact(label: "Source", value: source?.name ?? "—", note: hasAvailableTrackers ? (isTracking ? "tracking" : "track…") : nil,
                        action: hasAvailableTrackers ? { onTrackerButtonPressed?() } : nil),
                 MDFact(label: "Status", value: manga.status == .unknown ? "Unknown" : manga.status.title, dot: manga.status == .unknown ? nil : statusDot),
-                MDFact(label: "Library", value: isSaved ? saveTitle : "Not saved", note: isSaved ? "hold to edit" : "tap to save",
-                       action: { if isSaved { showLibraryEditor() } else { savePressed() } })
+                languageFact
             ])
             .padding(.horizontal, 16)
             .padding(.top, 16)

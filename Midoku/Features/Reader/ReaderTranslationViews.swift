@@ -17,26 +17,17 @@ struct ReaderTranslationSessionView: View {
             .translationTask(coordinator.appleConfiguration) { session in
                 guard let request = coordinator.appleRequest else { return }
                 do {
-                    let results = try await session.translations(from: request.regions.map {
-                        TranslationSession.Request(sourceText: $0.sourceText, clientIdentifier: String($0.id))
-                    })
+                    // Asks to download the languages when they aren't on the device yet.
+                    try await session.prepareTranslation()
+                    let translations = try await OnDeviceTranslation.translate(request.regions, session: session)
                     guard !Task.isCancelled else { return }
-                    let expectedIDs = Set(request.regions.map(\.id))
-                    var mapped: [Int: String] = [:]
-                    for result in results {
-                        guard let string = result.clientIdentifier, let id = Int(string), expectedIDs.contains(id),
-                              mapped[id] == nil, !result.targetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                            throw TranslationError.message("Some dialogues could not be matched. Tap Retry.")
-                        }
-                        mapped[id] = result.targetText
-                    }
-                    guard mapped.count == expectedIDs.count else {
-                        throw TranslationError.message("Some dialogues could not be translated. Tap Retry.")
-                    }
-                    coordinator.appleFinished(token: request.token, translations: mapped, error: nil)
+                    coordinator.appleFinished(token: request.token, translations: translations, error: nil)
                 } catch {
                     guard !Task.isCancelled else { return }
-                    coordinator.appleFinished(token: request.token, translations: [:], error: error.localizedDescription)
+                    let message = (error as? CancellationError) != nil
+                        ? "The language download was cancelled. Tap Retry to download it."
+                        : "On-device translation failed: \(error.localizedDescription) Tap Retry, or download the languages in Settings › Translation."
+                    coordinator.appleFinished(token: request.token, translations: [:], error: message)
                 }
             }
     }
@@ -114,6 +105,8 @@ struct ReaderTranslationOptionsView: View {
                 } footer: {
                     Text("Translates every page of this chapter in one go, replacing saved translations. To translate a single page, use the translate button in the translation bar.")
                 }
+
+                TranslationLanguageSection()
 
                 Section("Appearance") {
                     Slider(value: $fontSize, in: 10...24, step: 1).accessibilityLabel("Translation text size")

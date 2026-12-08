@@ -2004,7 +2004,11 @@ extension ReaderViewController {
 // MARK: - Inline translation
 extension ReaderViewController {
     @objc private func toggleTranslation() {
-        translationCoordinator.setEnabled(!translationCoordinator.isEnabled)
+        if translationCoordinator.isEnabled {
+            translationCoordinator.stop()
+        } else {
+            translationCoordinator.enableAndTranslate()
+        }
     }
 
     func translationModeChanged() {

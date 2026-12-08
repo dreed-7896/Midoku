@@ -182,6 +182,12 @@ class SearchViewController: UIViewController {
             .store(in: &cancellables)
     }
 
+    /// Puts the cursor in the search field, scrolled back to the top.
+    func focusSearchField() {
+        loadViewIfNeeded()
+        viewModel.focusRequest += 1
+    }
+
     func search(for query: String) {
         loadViewIfNeeded()
         viewModel.isLoading = !query.isEmpty

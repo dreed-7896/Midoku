@@ -61,10 +61,13 @@ struct MCFeedTimeline: Codable {
     /// list order, interleaved with the other tabs. Unseen titles further down moved up from
     /// later pages; they stay beside their neighbours. A tab seen for the first time only records
     /// what it lists, so adding a tab doesn't flood the feed with New.
-    mutating func merge(_ results: [(tab: String, entries: [AidokuRunner.Manga])], now: Date = .now) {
+    /// `tabOrder` gives each tab its place when one refresh is merged in several parts (each
+    /// extension as it finishes), so titles at the same position still sit in the shelf's tab order.
+    mutating func merge(_ results: [(tab: String, entries: [AidokuRunner.Manga])], now: Date = .now, tabOrder: [String: Int] = [:]) {
         var byID: [String: MCFeedItem] = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let boundary = seenAt ?? now
-        for (tabIndex, result) in results.enumerated() {
+        for (index, result) in results.enumerated() {
+            let tabIndex = tabOrder[result.tab] ?? index
             var unique = Set<String>()
             let entries = result.entries.filter { unique.insert("\($0.sourceKey)|\($0.key)").inserted }
             let keys = entries.map { "\($0.sourceKey)|\($0.key)" }
@@ -201,7 +204,8 @@ struct MCFeedPageView: View {
     /// What counted as seen when the page opened; titles stay marked New for the whole visit.
     @State private var boundary: Date?
 
-    private var feed: MCDiscoverFeed? { model.feeds.first { $0.id == feedID } }
+    private var feed: MCDiscoverFeed? { model.feed(id: feedID) }
+    private var isEverywhere: Bool { feedID == MCDiscoverModel.everywhereID }
     private var timeline: MCFeedTimeline { model.timelines[feedID] ?? MCFeedTimeline() }
 
     private struct Section: Identifiable {
@@ -222,12 +226,25 @@ struct MCFeedPageView: View {
                         if model.loading.contains(feedID) {
                             MDIconBox(systemImage: "arrow.clockwise").overlay { ZStack { Color.mdS1.padding(1); MDSpinner(size: 14) } }
                         } else {
-                            MDIconButton(systemImage: "arrow.clockwise", label: "Refresh") { Task { await model.load(feed, force: true) } }
+                            MDIconButton(systemImage: "arrow.clockwise", label: "Refresh") { Task { await prepareAndLoad(force: true) } }
                         }
                         MDIconButton(systemImage: "ellipsis", label: "Feed options") { showOptions = true }
                     }
                     chips(feed).padding(.top, 16)
                     content(feed)
+                } else if isEverywhere {
+                    if model.preparingEverywhere || !sources.hasLoaded {
+                        MDPageHeader(kicker: "Finding each extension's Latest tab", title: "Latest everywhere")
+                        MDLoading(label: "Loading", shape: .grid, count: 6).padding(16)
+                    } else {
+                        MDPageHeader(kicker: "Every extension", title: "Latest everywhere")
+                        MDEmpty(systemImage: "puzzlepiece.extension", title: "No Latest tabs",
+                                detail: Text(model.everywhereSkipped.isEmpty
+                                    ? "Install an extension to follow what's new."
+                                    : "None of your extensions has a Latest, Updates, New or Recent tab."),
+                                action: MDStateAction(label: "Look again") { Task { await prepareAndLoad(force: true, lookAgain: true) } })
+                            .padding(16)
+                    }
                 } else {
                     MDEmpty(systemImage: "square.grid.3x3", title: "This feed was removed").padding(16)
                 }
@@ -235,14 +252,27 @@ struct MCFeedPageView: View {
             .padding(.bottom, 32)
         }
         .background(Color.mdBg)
-        .refreshable { if let feed { await model.load(feed, force: true) } }
-        .onAppear { if boundary == nil { boundary = timeline.seenAt ?? .distantPast } }
+        .refreshable { await prepareAndLoad(force: true) }
+        // A feed loading for the first time has nothing new yet: its first titles are only recorded.
+        .onAppear { if boundary == nil { boundary = timeline.seenAt ?? .now } }
         .onDisappear { if let feed { model.markSeen(feed) } }
         .mdActionSheet(isPresented: $showOptions, title: feed?.listingName ?? "Feed") { optionRows() }
         .sheet(isPresented: $editing) {
             if let feed { MCDiscoverConfiguration(model: model, editing: feed).presentationDetents([.large]) }
         }
-        .task(id: feedID) { if let feed { await model.load(feed) } }
+        .task(id: "\(feedID)-\(sources.hasLoaded)") { await prepareAndLoad() }
+    }
+
+    /// The built-in feed first finds each extension's Latest tab (`lookAgain` asks every extension
+    /// again instead of using the remembered tabs), then loads like any feed.
+    private func prepareAndLoad(force: Bool = false, lookAgain: Bool = false) async {
+        if isEverywhere {
+            let before = model.everywhere?.feedTabs
+            await model.prepareEverywhere(force: lookAgain)
+            if let feed { await model.load(feed, force: force || feed.feedTabs != before) }
+        } else if let feed {
+            await model.load(feed, force: force)
+        }
     }
 
     private var kicker: String {
@@ -257,6 +287,7 @@ struct MCFeedPageView: View {
     }
 
     private func tabTitle(_ tab: MCFeedTab, in feed: MCDiscoverFeed) -> String {
+        if isEverywhere { return sources.source(for: tab.sourceKey)?.name ?? tab.sourceKey }
         guard feed.allSourceKeys.count > 1 else { return tab.listingName }
         return "\(sources.source(for: tab.sourceKey)?.name ?? tab.sourceKey) · \(tab.listingName)"
     }
@@ -363,9 +394,19 @@ struct MCFeedPageView: View {
             MDActionRow(systemImage: "checkmark.circle", title: "Mark all as seen") {
                 model.markSeen(feed)
                 boundary = .now
-            },
-            MDActionRow(systemImage: "pencil", title: "Edit feed", detail: "Name, tabs, extensions, items per row") { editing = true }
+            }
         ]
+        if isEverywhere {
+            rows.append(MDActionRow(systemImage: "plus.rectangle.on.rectangle", title: "Add to Home as a shelf",
+                                    detail: "An editable Feed shelf with these tabs") { model.saveEverywhereAsShelf() })
+            rows.append(MDActionRow(systemImage: "magnifyingglass", title: "Find Latest tabs again",
+                                    detail: model.everywhereSkipped.isEmpty ? "After installing or updating extensions"
+                                        : "Skipped: \(model.everywhereSkipped.joined(separator: ", "))") {
+                Task { await prepareAndLoad(force: true, lookAgain: true) }
+            })
+        } else {
+            rows.append(MDActionRow(systemImage: "pencil", title: "Edit feed", detail: "Name, tabs, extensions, items per row") { editing = true })
+        }
         for tab in feed.feedTabs ?? [] {
             rows.append(MDActionRow(systemImage: "puzzlepiece.extension", title: "Open \(tabTitle(tab, in: feed))") { openTab(tab) })
         }

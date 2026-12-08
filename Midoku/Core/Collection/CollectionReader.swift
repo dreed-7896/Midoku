@@ -97,9 +97,24 @@ enum MCPanelBookmarks {
     private static let key = "Reader.panelBookmarks.v1"
     static let changed = Notification.Name("MCPanelBookmarks.changed")
 
+    /// Decoded once and kept while the stored bytes are unchanged: previews make the list large,
+    /// and chapter lists ask for it on every appearance. A restore that rewrites the defaults is
+    /// picked up because the bytes differ.
+    private static var cached: (data: Data?, items: [MCPanelBookmark])?
+
     static var all: [MCPanelBookmark] {
-        guard let data = UserDefaults.standard.data(forKey: key) else { return [] }
-        return (try? JSONDecoder().decode([MCPanelBookmark].self, from: data)) ?? []
+        let data = UserDefaults.standard.data(forKey: key)
+        if let cached, cached.data == data { return cached.items }
+        let decoded = data.flatMap { try? JSONDecoder().decode([MCPanelBookmark].self, from: $0) } ?? []
+        cached = (data, decoded)
+        return decoded
+    }
+
+    private static func store(_ items: [MCPanelBookmark]) {
+        let data = try? JSONEncoder().encode(items)
+        cached = (data, items)
+        UserDefaults.standard.set(data, forKey: key)
+        NotificationCenter.default.post(name: changed, object: nil)
     }
 
     static func forTitle(_ titleKey: String) -> [MCPanelBookmark] {
@@ -110,13 +125,11 @@ enum MCPanelBookmarks {
         var items = all
         items.removeAll { bookmark.replaces($0) }
         items.insert(bookmark, at: 0)
-        UserDefaults.standard.set(try? JSONEncoder().encode(items), forKey: key)
-        NotificationCenter.default.post(name: changed, object: nil)
+        store(items)
     }
 
     static func remove(_ id: UUID) {
-        UserDefaults.standard.set(try? JSONEncoder().encode(all.filter { $0.id != id }), forKey: key)
-        NotificationCenter.default.post(name: changed, object: nil)
+        store(all.filter { $0.id != id })
     }
 
     static var bookmarkedSlotIDs: Set<UUID> {
@@ -147,16 +160,14 @@ enum MCPanelBookmarks {
             }
             if !items.contains(where: { moved.replaces($0) }) { items.append(moved) }
         }
-        UserDefaults.standard.set(try? JSONEncoder().encode(items), forKey: key)
-        NotificationCenter.default.post(name: changed, object: nil)
+        store(items)
     }
 
     static func toggleChapter(entryID: UUID, slotID: UUID, store: MCCollectionStore? = nil) throws {
         let existing = all.filter { $0.isChapter && $0.slotID == slotID }
         if !existing.isEmpty {
             let ids = Set(existing.map(\.id))
-            UserDefaults.standard.set(try JSONEncoder().encode(all.filter { !ids.contains($0.id) }), forKey: key)
-            NotificationCenter.default.post(name: changed, object: nil)
+            store(all.filter { !ids.contains($0.id) })
             return
         }
         let store = store ?? .shared
@@ -187,12 +198,19 @@ enum MCPanelBookmarks {
             preview: image.flatMap(previewData), sourcePage: variant.pageSelection?.sourcePage(for: page) ?? page))
     }
 
+    /// A small portrait preview. Pages taller than 2:3 (webtoon strips) keep their proportions and
+    /// show their middle instead of being squeezed into the frame.
     static func previewData(_ image: UIImage) -> Data? {
         guard image.size.width > 0, image.size.height > 0 else { return nil }
-        let size = CGSize(width: 160, height: max(1, min(240, 160 * image.size.height / image.size.width)))
-        return UIGraphicsImageRenderer(size: size).image { _ in
-            image.draw(in: CGRect(origin: .zero, size: size))
-        }.jpegData(compressionQuality: 0.55)
+        let width: CGFloat = 200
+        let scaledHeight = width * image.size.height / image.size.width
+        let size = CGSize(width: width, height: max(1, min(width * 1.5, scaledHeight)))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(x: 0, y: (size.height - scaledHeight) / 2, width: width, height: scaledHeight))
+        }.jpegData(compressionQuality: 0.6)
     }
 
     static func reader(for bookmark: MCPanelBookmark, store: MCCollectionStore? = nil) throws -> MCReaderSheet {

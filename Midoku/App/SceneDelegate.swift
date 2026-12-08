@@ -68,8 +68,16 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneWillEnterForeground(_ scene: UIScene) {
         contentHideView.removeFromSuperview()
         // Coming back after the update interval has passed refreshes the library, like a fresh launch.
-        Task { await MangaManager.shared.scheduleLibraryRefresh() }
-        Task { await SourceManager.shared.reloadSourceListsIfStale() }
+        // At launch both wait for Home to load first.
+        Task { @MainActor in
+            guard MCStartupGate.isOpen else {
+                await MCStartupGate.wait()
+                await SourceManager.shared.reloadSourceListsIfStale()
+                return
+            }
+            await MangaManager.shared.scheduleLibraryRefresh()
+            await SourceManager.shared.reloadSourceListsIfStale()
+        }
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {

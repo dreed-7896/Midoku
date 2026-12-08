@@ -150,6 +150,8 @@ struct MDSearchField: View {
     var onSubmit: (() -> Void)?
     /// `.field--lg`: 54pt, 17pt medium text (the Search page's main field).
     var large = false
+    /// Changing it puts the cursor in the field.
+    var focusRequest = 0
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -188,6 +190,7 @@ struct MDSearchField: View {
         .background(Color.mdS1)
         .overlay(Rectangle().strokeBorder(focused ? Color.mdAccent : Color.mdLine, lineWidth: 1))
         .onAppear { if autofocus { focused = true } }
+        .onChange(of: focusRequest) { _ in focused = true }
     }
 }
 

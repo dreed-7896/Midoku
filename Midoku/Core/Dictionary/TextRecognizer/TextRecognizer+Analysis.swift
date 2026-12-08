@@ -18,6 +18,19 @@ extension TextRecognizer {
         rebuildClusterCache()
     }
 
+    /// Reads text in the given Vision languages (in priority order). With `detect`, Vision may also
+    /// pick another language per line; translation uses this to read pages in several languages.
+    func analyze(_ image: UIImage, languages: [String], detect: Bool) async {
+        guard let cgImage = image.cgImage else { return }
+        var request = RecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = languages.map { Locale.Language(identifier: $0) }
+        request.automaticallyDetectsLanguage = detect
+        request.usesLanguageCorrection = true
+        // Translation groups whole lines, so it skips the per-character boxes the dictionary needs.
+        observations = await perform(request, on: cgImage, characterBoxes: false)
+    }
+
     private func recognizeObservations(in cgImage: CGImage, language: String?, forceLanguage: Bool) async -> [OCRObservation] {
         var request = RecognizeTextRequest()
         request.recognitionLevel = .accurate
@@ -27,18 +40,20 @@ extension TextRecognizer {
         }
         request.automaticallyDetectsLanguage = !restrictOCRLanguages
         request.usesLanguageCorrection = true
+        return await perform(request, on: cgImage)
+    }
+
+    private func perform(_ request: RecognizeTextRequest, on cgImage: CGImage, characterBoxes: Bool = true) async -> [OCRObservation] {
 
         do {
             let results = try await request.perform(on: cgImage)
             return results.compactMap { observation in
-                guard
-                    let candidate = observation.topCandidates(1).first,
-                    case let characters = recognizedCharacters(from: candidate),
-                    case let text = characters.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines),
-                    !text.isEmpty, !characters.isEmpty
-                        else {
-                    return nil
-                }
+                guard let candidate = observation.topCandidates(1).first else { return nil }
+                let characters = characterBoxes ? recognizedCharacters(from: candidate) : []
+                let text = characterBoxes
+                    ? characters.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+                    : candidate.string.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty, !characterBoxes || !characters.isEmpty else { return nil }
                 return .init(
                     text: text,
                     boundingRect: observation.boundingBox.cgRect,

@@ -227,6 +227,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                 }
             }
 
+            // The library refresh starts once Home has loaded, so it doesn't hold up the first screen.
+            await MCStartupGate.wait()
+
             if AppSettings.flags.libraryRefreshInProgress.get() {
                 presentAlert(
                     title: NSLocalizedString("LIBRARY_REFRESH_INTERRUPTED"),

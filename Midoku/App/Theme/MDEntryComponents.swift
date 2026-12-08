@@ -359,7 +359,8 @@ struct MDSectionHead<Actions: View>: View {
         HStack(spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(title).font(.mdDisplay(21, weight: .bold)).tracking(-0.3).foregroundStyle(Color.mdText)
-                if let count { Text(count).font(.mdMono(13, weight: .medium)).foregroundStyle(Color.mdText3) }
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                if let count { Text(count).font(.mdMono(13, weight: .medium)).foregroundStyle(Color.mdText3).lineLimit(1).fixedSize() }
             }
             Spacer(minLength: 0)
             HStack(spacing: 8) { actions }

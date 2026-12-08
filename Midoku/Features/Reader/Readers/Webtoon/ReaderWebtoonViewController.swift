@@ -557,7 +557,7 @@ extension ReaderWebtoonViewController: UIContextMenuInteractionDelegate {
             let translateAction = UIAction(title: "Translate", image: UIImage(systemName: "character.bubble")) { [weak self] _ in
                 guard let self else { return }
                 self.stopAutoScroll()
-                (self.delegate as? ReaderViewController)?.translationCoordinator.setEnabled(true)
+                (self.delegate as? ReaderViewController)?.translationCoordinator.enableAndTranslate()
             }
             let bookmark = self.delegate?.bookmarkPanelAction(image: image, chapterKey: node.page.chapterId,
                                                                page: indexPath.row)

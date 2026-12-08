@@ -46,7 +46,7 @@ struct SearchContentView: View {
             MDPageHeader(kicker: "\(viewModel.sources.count) source\(viewModel.sources.count == 1 ? "" : "s") · every language", title: NSLocalizedString("SEARCH"))
             MDSearchField(text: $searchText, prompt: "Search titles everywhere", autofocus: false, onSubmit: {
                 searchCommitToggle.toggle()
-            }, large: true)
+            }, large: true, focusRequest: viewModel.focusRequest)
             .padding(.horizontal, 16)
             .padding(.top, 16)
             if let filterHeader {

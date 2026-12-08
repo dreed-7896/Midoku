@@ -468,6 +468,13 @@ extension TabBarController {
         case .sources: 3
         case .settings: 4
         }
+        // Home opens the launch gate once its shelves load; other tabs give the first screen a moment.
+        if selectedIndex != 0 {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                MCStartupGate.open()
+            }
+        }
     }
 
     func showLibraryRefreshView() {
@@ -740,6 +747,9 @@ extension TabBarController {
             guard tabBarController(self, shouldSelect: controller) else { return }
             if let navigation = controller as? UINavigationController, navigation.viewControllers.count > 1 {
                 navigation.popToRootViewController(animated: true)
+            } else if controller === searchNavigationController {
+                // Tapping Search while on it starts typing a new search.
+                searchController.focusSearchField()
             } else if let scrollView = controller.view.firstScrollView(), !scrollView.isScrolledToTop {
                 scrollView.setContentOffset(
                     CGPoint(x: scrollView.contentOffset.x, y: -scrollView.adjustedContentInset.top),

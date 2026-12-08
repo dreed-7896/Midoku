@@ -367,32 +367,72 @@ struct ExtensionsPageView: View {
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
-    // `.banner`
+    // `.banner`: the count with Update all, then every extension that has an update.
     private var updatesBanner: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "arrow.clockwise").font(.system(size: 17, weight: .semibold)).foregroundStyle(Color.mdAccent)
-            Text("\(model.updates.count) update\(model.updates.count == 1 ? "" : "s") available")
-                .font(.mdSystem(size: 14, weight: .semibold))
-                .foregroundStyle(Color.mdText)
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.clockwise").font(.system(size: 17, weight: .semibold)).foregroundStyle(Color.mdAccent)
+                Text("\(model.updates.count) update\(model.updates.count == 1 ? "" : "s") available")
+                    .font(.mdSystem(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.mdText)
+                Spacer(minLength: 0)
+                Button {
+                    Task { await model.updateAll() }
+                } label: {
+                    Group {
+                        if model.updatingAll { ProgressView().tint(Color(uiColor: MDColor.onAccent)) } else { Text("Update all") }
+                    }
+                    .font(.mdSystem(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(uiColor: MDColor.onAccent))
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
+                    .background(Color.mdAccent)
+                }
+                .buttonStyle(.plain)
+                .disabled(model.updatingAll)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            ForEach(model.updates, id: \.sourceId) { info in
+                Rectangle().fill(Color.mdLine).frame(height: 1)
+                updateRow(info)
+            }
+        }
+        .background(Color.mdAccentSoft)
+    }
+
+    /// One pending update: the extension, the version it moves to, and its own Update button.
+    private func updateRow(_ info: SourceInfo) -> some View {
+        let installed = model.allInstalled.first { $0.sourceId == info.sourceId }
+        let busy = model.busy.contains(info.sourceId)
+        return HStack(spacing: 12) {
+            SourceIconView(sourceId: info.sourceId, imageUrl: installed?.iconUrl ?? info.iconUrl, iconSize: 34)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(installed?.name ?? info.name)
+                    .font(.mdSystem(size: 14, weight: .semibold)).foregroundStyle(Color.mdText).lineLimit(1)
+                Text(installed.map { "v\($0.version) → v\(info.version)" } ?? "v\(info.version)")
+                    .font(.mdMono(11, weight: .medium)).foregroundStyle(Color.mdText3).lineLimit(1)
+            }
             Spacer(minLength: 0)
             Button {
-                Task { await model.updateAll() }
+                Task { await model.update(info.sourceId) }
             } label: {
                 Group {
-                    if model.updatingAll { ProgressView().tint(Color(uiColor: MDColor.onAccent)) } else { Text("Update all") }
+                    if busy { ProgressView().controlSize(.mini) } else { Text("Update") }
                 }
-                .font(.mdSystem(size: 13, weight: .semibold))
-                .foregroundStyle(Color(uiColor: MDColor.onAccent))
-                .padding(.horizontal, 12)
-                .frame(height: 34)
-                .background(Color.mdAccent)
+                .font(.mdSystem(size: 12, weight: .semibold))
+                .foregroundStyle(Color.mdText)
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .overlay(Rectangle().strokeBorder(Color.mdLine2, lineWidth: 1))
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(model.updatingAll)
+            .disabled(busy || model.updatingAll)
+            .accessibilityLabel("Update \(installed?.name ?? info.name)")
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(Color.mdAccentSoft)
+        .padding(.vertical, 9)
     }
 
     // `.select-box`

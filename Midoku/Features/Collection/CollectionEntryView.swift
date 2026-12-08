@@ -175,6 +175,7 @@ struct MCEntryView: View {
     @State private var showPanelOverview = false
     @State private var selectedBookmark: MCPanelBookmark?
     @State private var bookmarkedSlotIDs = MCPanelBookmarks.bookmarkedSlotIDs
+    @State private var hasPageBookmarks = false
     @State private var showReorder = false
     @State private var categoryEntry: MCID?
     @State private var webPage: MCWebPage?
@@ -379,7 +380,7 @@ struct MCEntryView: View {
         .sheet(isPresented: $showBookmarks, onDismiss: {
             if let bookmark = selectedBookmark { selectedBookmark = nil; openBookmark(bookmark) }
         }) {
-            MCPanelBookmarksView(titleKey: (store.library.ancestorIDs(of: entryID).last ?? entryID).uuidString) {
+            MCPanelBookmarksView(titleKey: bookmarkTitleKey) {
                 selectedBookmark = $0
             }
         }
@@ -409,7 +410,7 @@ struct MCEntryView: View {
         .midokuAccent()
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewportSize = $0 }
         .onChange(of: slots.map(\.id)) { _, ids in selected.formIntersection(ids) }
-        .onAppear { bookmarkedSlotIDs = MCPanelBookmarks.bookmarkedSlotIDs }
+        .onAppear { reloadBookmarkState() }
         .mdToast($toast)
         .task(id: "\(store.revision)-\(downloadRevision)") { await reloadDownloadStates() }
         .onReceive(Publishers.MergeMany(Self.downloadEvents.map { NotificationCenter.default.publisher(for: $0) })
@@ -427,9 +428,7 @@ struct MCEntryView: View {
             reader = nil
             Task { await resume() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: MCPanelBookmarks.changed)) { _ in
-            bookmarkedSlotIDs = MCPanelBookmarks.bookmarkedSlotIDs
-        }
+        .onReceive(NotificationCenter.default.publisher(for: MCPanelBookmarks.changed)) { _ in reloadBookmarkState() }
         .task {
             #if DEBUG
             let args = ProcessInfo.processInfo.arguments
@@ -446,6 +445,14 @@ struct MCEntryView: View {
             }
             #endif
         }
+    }
+
+    /// The title key page bookmarks are saved under: the outermost title.
+    private var bookmarkTitleKey: String { (store.library.ancestorIDs(of: entryID).last ?? entryID).uuidString }
+
+    private func reloadBookmarkState() {
+        bookmarkedSlotIDs = MCPanelBookmarks.bookmarkedSlotIDs
+        hasPageBookmarks = MCPanelBookmarks.forTitle(bookmarkTitleKey).contains { !$0.isChapter }
     }
 
     private func migrateEntry(_ entry: MCPersonalEntry) {
@@ -478,7 +485,11 @@ struct MCEntryView: View {
         VStack(alignment: .leading, spacing: 12) {
             MDSectionHead(title: "Chapters", count: "\(store.chapterCount(entryID: entryID))") {
                 if store.isRefreshing { MDSpinner(size: 14) }
-                Button { chapterGridOverride.wrappedValue = !grid } label: { MDIconBox(systemImage: grid ? "list.bullet" : "square.grid.2x2") }
+                Button { showPanelOverview = true } label: { MDIconBox(systemImage: "square.grid.3x3", size: 38) }
+                    .accessibilityLabel("Panel overview")
+                Button { showBookmarks = true } label: { MDIconBox(systemImage: hasPageBookmarks ? "bookmark.fill" : "bookmark", active: hasPageBookmarks, size: 38) }
+                    .accessibilityLabel(hasPageBookmarks ? "Page bookmarks, some saved" : "Page bookmarks")
+                Button { chapterGridOverride.wrappedValue = !grid } label: { MDIconBox(systemImage: grid ? "list.bullet" : "square.grid.2x2", size: 38) }
                     .accessibilityLabel(grid ? "Show chapters as a list" : "Show chapter thumbnails")
                 Menu {
                     Picker("Sort chapters", selection: Binding(
@@ -492,10 +503,10 @@ struct MCEntryView: View {
                             store.perform { try $0.library.editEntry(entryID) { $0.descendingDisplay.toggle() } }
                         }
                     }
-                } label: { MDIconBox(systemImage: "arrow.up.arrow.down") }
+                } label: { MDIconBox(systemImage: "arrow.up.arrow.down", size: 38) }
                     .accessibilityLabel("Sort chapters")
                 Button { selecting.toggle(); selected.removeAll() } label: {
-                    MDIconBox(systemImage: "checkmark.square", active: selecting)
+                    MDIconBox(systemImage: "checkmark.square", active: selecting, size: 38)
                 }.accessibilityLabel(selecting ? "Done selecting" : "Select chapters")
             }
             .buttonStyle(.plain)
@@ -506,8 +517,6 @@ struct MCEntryView: View {
                             MDChip(title: filter.title, count: count(for: filter), active: chapterFilter == filter, large: false)
                         }
                     }
-                    Button { showPanelOverview = true } label: { MDChip(title: "Panel overview", active: false, systemImage: "square.grid.3x3", large: false, dashed: true) }
-                    Button { showBookmarks = true } label: { MDChip(title: "Page bookmarks", active: false, systemImage: "bookmark", large: false, dashed: true) }
                 }.buttonStyle(.plain)
             }
             .scrollClipDisabled()

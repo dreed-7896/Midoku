@@ -20,11 +20,15 @@ enum TranslationRegionBuilder {
         let bounds: CGRect
     }
 
+    /// `language` is the source setting (`TranslationSettings.sourceLanguage`). Japanese pages read
+    /// right to left; other languages, and webtoons, left to right.
     static func build(observations: [TextRecognizer.OCRObservation], imageSize: CGSize,
-                      imageIndex: Int, webtoon: Bool) -> [TranslationRegion] {
+                      imageIndex: Int, webtoon: Bool, language: String = TranslationSettings.automatic) -> [TranslationRegion] {
         guard imageSize.width > 0, imageSize.height > 0 else { return [] }
+        // Low-confidence Latin lines are usually art or sound effects misread as text.
+        let readable = observations.filter { $0.confidence >= 0.3 || containsCJK($0.text) }
         // Compare distances in image points, not normalized X/Y units (especially for tall webtoons).
-        let observations = observations.map { observation in
+        let observations = readable.map { observation in
             TextRecognizer.OCRObservation(
                 text: observation.text,
                 boundingRect: CGRect(x: observation.boundingRect.minX * imageSize.width,
@@ -70,13 +74,16 @@ enum TranslationRegionBuilder {
                 rows.append([block])
             }
         }
-        let ordered = rows.flatMap { row in row.sorted { $0.bounds.midX > $1.bounds.midX } }
+        let rightToLeft = readsRightToLeft(language: language, observations: observations)
+        let ordered = rows.flatMap { row in row.sorted { rightToLeft ? $0.bounds.midX > $1.bounds.midX : $0.bounds.midX < $1.bounds.midX } }
         return ordered.compactMap { block in
             let vertical = block.indices.filter { isVertical(observations[$0]) }.count > block.indices.count / 2
             let lines = orderedIndices(block.indices, observations: observations, vertical: vertical)
-            let text = lines.map { observations[$0].text }.joined(separator: vertical ? "" : " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard text.range(of: "[\\p{Han}\\p{Hiragana}\\p{Katakana}]", options: .regularExpression) != nil else { return nil }
+            let parts = lines.map { observations[$0].text }
+            // Japanese and Chinese lines continue without a space; other scripts join with one.
+            let joined = parts.joined(separator: vertical || joinsWithoutSpace(parts.joined()) ? "" : " ")
+            let text = joined.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard isDialogue(text, language: language) else { return nil }
             let box = block.bounds.intersection(CGRect(origin: .zero, size: imageSize))
             guard !box.isNull, !box.isEmpty else { return nil }
             return TranslationRegion(
@@ -84,6 +91,46 @@ enum TranslationRegionBuilder {
                 bounds: CGRect(x: box.minX / imageSize.width, y: 1 - box.maxY / imageSize.height,
                                width: box.width / imageSize.width, height: box.height / imageSize.height)
             )
+        }
+    }
+
+    private static func matches(_ text: String, _ pattern: String) -> Bool {
+        text.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    static func containsCJK(_ text: String) -> Bool {
+        matches(text, "[\\p{Han}\\p{Hiragana}\\p{Katakana}\\p{Hangul}]")
+    }
+
+    private static func joinsWithoutSpace(_ text: String) -> Bool {
+        matches(text, "[\\p{Han}\\p{Hiragana}\\p{Katakana}]") && !matches(text, "\\p{Hangul}")
+    }
+
+    /// Text worth translating in the chosen language: its script for Japanese, Korean and Chinese,
+    /// otherwise at least two letters (page numbers, stray marks and lone letters are skipped).
+    static func isDialogue(_ text: String, language: String) -> Bool {
+        switch language {
+            case "ja": return matches(text, "[\\p{Han}\\p{Hiragana}\\p{Katakana}]")
+            case "ko": return matches(text, "\\p{Hangul}")
+            case "zh-Hans", "zh-Hant": return matches(text, "\\p{Han}")
+            default:
+                if containsCJK(text) { return true }
+                return text.unicodeScalars.filter { CharacterSet.letters.contains($0) }.count >= 2
+        }
+    }
+
+    /// Japanese manga read right to left. In automatic mode a page counts as Japanese when most of
+    /// its text has kana.
+    private static func readsRightToLeft(language: String, observations: [TextRecognizer.OCRObservation]) -> Bool {
+        switch language {
+            case "ja": return true
+            case TranslationSettings.automatic:
+                let texts = observations.map(\.text).filter { !$0.isEmpty }
+                guard !texts.isEmpty else { return false }
+                let kana = texts.filter { matches($0, "[\\p{Hiragana}\\p{Katakana}]") }.count
+                let vertical = observations.filter(isVertical).count
+                return kana * 2 >= texts.count || vertical * 2 > observations.count
+            default: return false
         }
     }
 

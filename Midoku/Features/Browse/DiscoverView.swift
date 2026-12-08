@@ -60,7 +60,12 @@ enum MCFeedShelfQuery {
     /// Each tab's first page, in the shelf's tab order. Each extension gets one task that loads its
     /// tabs one after another (an extension runs one call at a time anyway), and every call goes
     /// through `MCSourceCallLimiter` so a big feed can't starve the app's other extension calls.
-    static func loadTabs(_ tabs: [(tab: MCFeedTab, source: AidokuRunner.Source)]) async -> [(tab: MCFeedTab, result: Result<[AidokuRunner.Manga], Error>)] {
+    /// `onPart` gets each extension's tabs as soon as that extension finishes, so a feed fills in
+    /// progressively instead of waiting for its slowest extension.
+    static func loadTabs(
+        _ tabs: [(tab: MCFeedTab, source: AidokuRunner.Source)],
+        onPart: (@MainActor ([(tab: MCFeedTab, result: Result<[AidokuRunner.Manga], Error>)]) -> Void)? = nil
+    ) async -> [(tab: MCFeedTab, result: Result<[AidokuRunner.Manga], Error>)] {
         var order: [String] = []
         var grouped: [String: (source: AidokuRunner.Source, tabs: [(index: Int, tab: MCFeedTab)])] = [:]
         for (index, item) in tabs.enumerated() {
@@ -106,10 +111,25 @@ enum MCFeedShelfQuery {
                 }
             }
             var collected: [(Int, Result<[AidokuRunner.Manga], Error>)] = []
-            for await part in group { collected += part }
+            for await part in group {
+                collected += part
+                if let onPart { await onPart(part.map { (tab: tabs[$0.0].tab, result: $0.1) }) }
+            }
             return collected.sorted { $0.0 < $1.0 }
         }
         return results.map { (tab: tabs[$0.0].tab, result: $0.1) }
+    }
+
+    /// The tab of an extension that lists its newest updates: Latest, Updates, New or Recent, in that order of preference.
+    static func latestListing(_ listings: [AidokuRunner.Listing]) -> AidokuRunner.Listing? {
+        let keywords = ["latest", "update", "new", "recent"]
+        return listings
+            .compactMap { listing -> (listing: AidokuRunner.Listing, rank: Int)? in
+                let name = listing.name.lowercased()
+                return keywords.firstIndex { name.contains($0) }.map { (listing, $0) }
+            }
+            .min { $0.rank < $1.rank }?
+            .listing
     }
 
     /// When the title was uploaded: extensions report it in `nextUpdateTime` on results, or on
@@ -125,6 +145,20 @@ enum MCFeedShelfQuery {
     /// "[Artist (Circle)] Title [English]" and "Title" match. Bracketed parts are dropped;
     /// parenthesised ones too unless they number the work, like "(Part 2)".
     static func titleKey(_ title: String) -> String {
+        if let known = titleKeys.object(forKey: title as NSString) { return known as String }
+        let key = makeTitleKey(title)
+        titleKeys.setObject(key as NSString, forKey: title as NSString)
+        return key
+    }
+
+    /// Feeds order hundreds of titles on every refresh; the regex work is done once per title.
+    private static let titleKeys: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 4000
+        return cache
+    }()
+
+    private static func makeTitleKey(_ title: String) -> String {
         var stripped = title.replacing(#/\[[^\]]*\]|\{[^}]*\}|【[^】]*】|［[^］]*］/#, with: " ")
         stripped = stripped.replacing(#/\([^)]*\)|（[^）]*）/#) { match in
             let inner = String(match.output)
@@ -332,6 +366,91 @@ final class MCDiscoverModel: ObservableObject {
     /// Feeds load again when Home shows them after this long.
     private static let feedStaleAfter: TimeInterval = 10 * 60
 
+    // MARK: Latest from every extension
+
+    /// The built-in feed following the Latest tab of every enabled extension. It isn't a Home shelf;
+    /// Home opens it from its header.
+    static let everywhereID = UUID(uuidString: "4D444B00-4C41-4E45-A000-000000000001")!
+    private static let everywhereTabsKey = "Midoku.everywhereTabs.v1"
+    private static let everywhereColumnsKey = "Midoku.everywhereColumns"
+    @Published private(set) var everywhere: MCDiscoverFeed?
+    /// Extensions skipped because they have no Latest-like tab, by name.
+    @Published private(set) var everywhereSkipped: [String] = []
+    @Published private(set) var preparingEverywhere = false
+
+    /// A shelf by id, the built-in feed included.
+    func feed(id: UUID) -> MCDiscoverFeed? {
+        id == Self.everywhereID ? everywhere : feeds.first { $0.id == id }
+    }
+
+    /// Titles in the built-in feed that turned up since it was last opened (kept up to date with its timeline).
+    var everywhereNewCount: Int { newKeys[Self.everywhereID]?.count ?? 0 }
+
+    /// Finds each enabled extension's Latest tab (remembered between launches; `force` looks again)
+    /// and builds the built-in feed from them.
+    @discardableResult
+    func prepareEverywhere(force: Bool = false) async -> MCDiscoverFeed? {
+        guard SourceStore.shared.hasLoaded, !preparingEverywhere else { return everywhere }
+        preparingEverywhere = true
+        defer { preparingEverywhere = false }
+        let sources = SourceStore.shared.sourcesByKey.values
+            .filter { !SourceStore.shared.isDisabled(sourceKey: $0.key) && $0.key != LocalSourceRunner.sourceKey }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        // sourceKey → [listing id, listing name], or [] when the extension has no Latest tab.
+        var known = force ? [:] : (UserDefaults.standard.dictionary(forKey: Self.everywhereTabsKey) as? [String: [String]] ?? [:])
+        let missing = sources.filter { known[$0.key] == nil }
+        if !missing.isEmpty {
+            await withTaskGroup(of: (String, [String]?).self) { group in
+                for source in missing {
+                    group.addTask {
+                        guard let listings = try? await MCSourceCallLimiter.shared.run({ try await source.getListings() }) else {
+                            return (source.key, nil)
+                        }
+                        return (source.key, MCFeedShelfQuery.latestListing(listings).map { [$0.id, $0.name] } ?? [])
+                    }
+                }
+                for await (key, tab) in group {
+                    // A failed lookup is tried again next time instead of being remembered as missing.
+                    if let tab { known[key] = tab }
+                }
+            }
+            UserDefaults.standard.set(known, forKey: Self.everywhereTabsKey)
+        }
+        var tabs: [MCFeedTab] = []
+        var skipped: [String] = []
+        for source in sources {
+            if let tab = known[source.key], tab.count == 2 {
+                tabs.append(MCFeedTab(sourceKey: source.key, listingID: tab[0], listingName: tab[1]))
+            } else if known[source.key] != nil {
+                skipped.append(source.name)
+            }
+        }
+        everywhereSkipped = skipped
+        guard let first = tabs.first else {
+            everywhere = nil
+            return nil
+        }
+        let columns = UserDefaults.standard.integer(forKey: Self.everywhereColumnsKey)
+        var feed = MCDiscoverFeed(sourceKey: first.sourceKey, sourceName: "Every extension", listingID: "",
+                                  listingName: "Latest everywhere", feedTabs: tabs, feedColumns: columns == 0 ? 3 : columns)
+        feed.id = Self.everywhereID
+        if let old = everywhere, old.feedTabs != tabs, var timeline = timelines[feed.id] {
+            timeline.keep(tabs: Set(tabs.map(\.id)))
+            timelines[feed.id] = timeline
+        }
+        everywhere = feed
+        return feed
+    }
+
+    /// Adds the built-in feed to Home as an ordinary Feed shelf the user can edit.
+    func saveEverywhereAsShelf() {
+        guard let everywhere else { return }
+        var shelf = everywhere
+        shelf.id = UUID()
+        shelf.listingName = "Latest"
+        append(shelf)
+    }
+
     private var restoreObserver: NSObjectProtocol?
 
     init() {
@@ -352,6 +471,10 @@ final class MCDiscoverModel: ObservableObject {
             if self.feeds.count != feeds.count { save() }
         }
         seen = UserDefaults.standard.dictionary(forKey: Self.seenKey) as? [String: [String]] ?? [:]
+        if let timeline = MCFeedTimelineStore.load(Self.everywhereID) {
+            timelines[Self.everywhereID] = timeline
+            newKeys[Self.everywhereID] = Set(timeline.ordered().filter { timeline.isNew($0) }.map(\.id))
+        }
         // Feeds show what they had last time straight away, then refresh.
         for feed in feeds where feed.isFeed {
             if let timeline = MCFeedTimelineStore.load(feed.id) {
@@ -454,6 +577,11 @@ final class MCDiscoverModel: ObservableObject {
         save()
     }
     func setColumns(_ columns: Int, for feed: MCDiscoverFeed) {
+        if feed.id == Self.everywhereID {
+            UserDefaults.standard.set(columns, forKey: Self.everywhereColumnsKey)
+            everywhere?.feedColumns = columns
+            return
+        }
         guard let index = feeds.firstIndex(where: { $0.id == feed.id }) else { return }
         feeds[index].feedColumns = columns
         save()
@@ -475,29 +603,34 @@ final class MCDiscoverModel: ObservableObject {
             }
             loading.insert(feed.id); errors[feed.id] = nil
             defer { loading.remove(feed.id) }
-            // Whatever loaded is kept even if Home stops waiting (the shelf scrolled away).
-            let results = await MCFeedShelfQuery.loadTabs(available)
-            var timeline = timelines[feed.id] ?? MCFeedTimelineStore.load(feed.id) ?? MCFeedTimeline()
-            var loaded: [(tab: String, entries: [AidokuRunner.Manga])] = []
-            for (tab, result) in results {
-                switch result {
-                    case .success(let entries):
-                        loaded.append((tab.id, entries))
-                        timeline.failures[tab.id] = nil
-                    case .failure(let error) where error is CancellationError:
-                        continue
-                    case .failure(let error):
-                        timeline.failures[tab.id] = error.midokuDescription()
+            if timelines[feed.id] == nil { timelines[feed.id] = MCFeedTimelineStore.load(feed.id) ?? MCFeedTimeline() }
+            let started = Date()
+            let order = Dictionary(available.enumerated().map { ($1.tab.id, $0) }, uniquingKeysWith: { first, _ in first })
+            // Each extension's tabs join the timeline as they arrive. Whatever loaded is kept even if
+            // Home stops waiting (the shelf scrolled away).
+            _ = await MCFeedShelfQuery.loadTabs(available) { [weak self] part in
+                guard let self else { return }
+                var timeline = self.timelines[feed.id] ?? MCFeedTimeline()
+                var loaded: [(tab: String, entries: [AidokuRunner.Manga])] = []
+                for (tab, result) in part {
+                    switch result {
+                        case .success(let entries):
+                            loaded.append((tab.id, entries))
+                            timeline.failures[tab.id] = nil
+                        case .failure(let error) where error is CancellationError:
+                            continue
+                        case .failure(let error):
+                            timeline.failures[tab.id] = error.midokuDescription()
+                    }
                 }
+                if !loaded.isEmpty { timeline.merge(loaded, now: started, tabOrder: order) }
+                self.timelines[feed.id] = timeline
+                self.applyTimeline(feed)
             }
-            if loaded.isEmpty {
-                if !timeline.failures.isEmpty { errors[feed.id] = timeline.failures.values.first }
-            } else {
-                timeline.merge(loaded)
-            }
-            timelines[feed.id] = timeline
+            let timeline = timelines[feed.id] ?? MCFeedTimeline()
+            // Merging stamps the refresh's start time; without it nothing loaded.
+            if timeline.refreshedAt != started, !timeline.failures.isEmpty { errors[feed.id] = timeline.failures.values.first }
             MCFeedTimelineStore.save(timeline, for: feed.id)
-            applyTimeline(feed)
             return
         }
         if let artists = feed.artistNames {
@@ -607,6 +740,10 @@ final class DiscoverViewController: UIHostingController<MCDiscoverView> {
             }
         }
         rootView.openShelves = { [weak self] in self?.showShelves() }
+        rootView.openEverywhere = { [weak self] in
+            guard let self else { return }
+            navigationController?.pushViewController(MCFeedPageController(model: model, feedID: MCDiscoverModel.everywhereID), animated: true)
+        }
         rootView.openUpdates = { [weak self] page in
             self?.navigationController?.pushViewController(UpdatesHistoryController(page: page), animated: true)
         }
@@ -656,6 +793,7 @@ struct MCDiscoverView: View {
     var openManga: (AidokuRunner.Manga) -> Void = { _ in }
     var openListing: (MCDiscoverFeed) -> Void = { _ in }
     var openShelves: () -> Void = {}
+    var openEverywhere: () -> Void = {}
     var openExtensions: () -> Void = {}
     var openUpdates: (UpdatesHistoryView.Page) -> Void = { _ in }
     var openSource: (AidokuRunner.Source) -> Void = { _ in }
@@ -685,6 +823,9 @@ struct MCDiscoverView: View {
             LazyVStack(alignment: .leading, spacing: 32) {
                 let fresh = newUpdates
                 MDPageHeader(kicker: "\(Date.now.formatted(.dateTime.weekday(.wide))) · \(fresh) new", title: "Home") {
+                    let latest = model.everywhereNewCount
+                    MDIconButton(systemImage: "sparkles", label: latest > 0 ? "Latest from every extension, \(latest) new" : "Latest from every extension",
+                                 badge: latest > 0 ? min(latest, 99) : nil, action: openEverywhere)
                     MDIconButton(systemImage: "clock", label: "History") { openUpdates(.history) }
                     MDIconButton(systemImage: "bell", label: fresh > 0 ? "Updates, \(fresh) new" : "Updates", badge: fresh > 0 ? fresh : nil) {
                         updatesSeenAt = Date.now.timeIntervalSince1970
@@ -693,6 +834,9 @@ struct MCDiscoverView: View {
                 }
                 if installed.isEmpty && sources.hasLoaded {
                     welcomeCard
+                }
+                if extensionUpdates > 0 {
+                    extensionUpdatesBanner
                 }
                 // Shelves stay visible while sources load at launch; they fill in once sources arrive.
                 if !installed.isEmpty || !sources.hasLoaded {
@@ -711,6 +855,13 @@ struct MCDiscoverView: View {
         }
         .background(Color.mdBg)
         .refreshable { await model.reload() }
+        .task(id: "\(sources.hasLoaded)-\(model.loading.isEmpty)") {
+            // Once the shelves in view have loaded, launch work such as the library refresh may start.
+            guard sources.hasLoaded, model.loading.isEmpty, !MCStartupGate.isOpen else { return }
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled else { return }
+            MCStartupGate.open()
+        }
         .onAppear { extensionUpdates = AppSettings.browse.updateCount.get() }
         .onReceive(NotificationCenter.default.publisher(for: .init(AppSettings.browse.updateCount.key)).receive(on: RunLoop.main)) { _ in
             extensionUpdates = AppSettings.browse.updateCount.get()
@@ -720,46 +871,25 @@ struct MCDiscoverView: View {
 
     // MARK: Extensions
 
-    private func extensionStrip(_ installed: [AidokuRunner.Source]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Extensions").font(.mdTitle3.bold())
-                Spacer()
-                Button(action: openExtensions) {
-                    HStack(spacing: 6) {
-                        if extensionUpdates > 0 {
-                            Text("\(extensionUpdates)")
-                                .font(.mdCaption2.bold()).monospacedDigit().foregroundStyle(.white)
-                                .padding(.horizontal, 6).padding(.vertical, 2).background(.red, in: Rectangle())
-                        }
-                        Text("Manage")
-                        Image(systemName: "chevron.right").font(.mdCaption.weight(.semibold))
-                    }
-                    .font(.mdSubheadline.weight(.medium))
-                }
-                .accessibilityLabel(extensionUpdates > 0 ? "Manage extensions, \(extensionUpdates) updates available" : "Manage extensions")
+    /// Pending extension updates, one tap from Sources where each is listed.
+    private var extensionUpdatesBanner: some View {
+        Button(action: openExtensions) {
+            HStack(spacing: 12) {
+                Image(systemName: "puzzlepiece.extension").font(.system(size: 16, weight: .semibold)).foregroundStyle(Color.mdAccent)
+                Text("\(extensionUpdates) extension update\(extensionUpdates == 1 ? "" : "s") available")
+                    .font(.mdSystem(size: 14, weight: .semibold)).foregroundStyle(Color.mdText)
+                Spacer(minLength: 0)
+                Text("Review").font(.mdSystem(size: 13, weight: .semibold)).foregroundStyle(Color.mdAccent)
+                Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)).foregroundStyle(Color.mdAccent)
             }
-            .padding(.horizontal)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 16) {
-                    ForEach(installed, id: \.key) { source in
-                        Button { openSource(source) } label: {
-                            VStack(spacing: 6) {
-                                SourceIconView(sourceId: source.key, imageUrl: source.imageUrl, iconSize: 58)
-                                    .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
-                                Text(source.name).font(.mdCaption).lineLimit(1).foregroundStyle(.primary)
-                            }
-                            .frame(width: 70)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Browse \(source.name)")
-                    }
-                }
-                .padding(.horizontal)
-            }
+            .padding(.horizontal, 14)
+            .frame(height: 48)
+            .background(Color.mdAccentSoft)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .padding(.top, -16)
     }
 
     private var welcomeCard: some View {
@@ -956,6 +1086,8 @@ struct MCDiscoverConfiguration: View {
     @State private var feedTabs: [MCFeedTab] = []
     @State private var feedListings: [String: [AidokuRunner.Listing]] = [:]
     @State private var feedColumns = 3
+    /// Feed shelves: pick each extension's Latest tab as its tabs load.
+    @State private var autoPickLatest = false
     @State private var showFilters = false
     @State private var loading = false
     @State private var error: String?
@@ -1008,7 +1140,7 @@ struct MCDiscoverConfiguration: View {
     private func resetForm() {
         editingID = nil
         query = ""; enabledFilters = []; shelfName = ""; artistText = ""; artistSourceKeys = []; layout = nil
-        feedSourceKeys = []; feedTabs = []; feedColumns = 3
+        feedSourceKeys = []; feedTabs = []; feedColumns = 3; autoPickLatest = false
         listingID = listings.first?.id ?? ""
     }
 
@@ -1138,7 +1270,11 @@ struct MCDiscoverConfiguration: View {
                         Text("Pick one or more. They're searched at the same time and the results are sorted by upload date.")
                             .font(.mdSystem(size: 12)).foregroundStyle(Color.mdText3)
                     } else if kind == .feed {
-                        Text("Pick one or more, then the tabs to merge. Each tab's first page is combined and repeats are shown once.")
+                        Button(action: pickEveryLatestTab) {
+                            Label("Every extension · Latest tabs", systemImage: "sparkles").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(MDGhostButtonStyle(small: false))
+                        Text("Pick one or more, then the tabs to merge, or follow every extension's Latest tab in one go. Each tab's first page is combined and repeats are shown once.")
                             .font(.mdSystem(size: 12)).foregroundStyle(Color.mdText3)
                     }
                 }
@@ -1270,12 +1406,40 @@ struct MCDiscoverConfiguration: View {
         }
     }
 
+    /// Picks every enabled extension, then each one's Latest tab as its tabs load.
+    private func pickEveryLatestTab() {
+        let keys = installed.map(\.key).filter { $0 != LocalSourceRunner.sourceKey }
+        guard !keys.isEmpty else { return }
+        feedSourceKeys = keys
+        keepSelection = true
+        sourceKey = keys[0]
+        autoPickLatest = true
+        if shelfName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { shelfName = "Latest" }
+        for key in keys { pickLatestTab(for: key) }
+    }
+
+    private func pickLatestTab(for key: String) {
+        guard autoPickLatest, !feedTabs.contains(where: { $0.sourceKey == key }),
+              let listings = feedListings[key], let listing = MCFeedShelfQuery.latestListing(listings) else { return }
+        feedTabs.append(MCFeedTab(sourceKey: key, listingID: listing.id, listingName: listing.name))
+    }
+
     private func loadFeedListings() async {
-        for key in pickedFeedSources where feedListings[key] == nil {
-            guard let source = sources.source(for: key) else { continue }
-            let loaded = (try? await MCSourceCallLimiter.shared.run { try await source.getListings() }) ?? []
-            if Task.isCancelled { return }
-            feedListings[key] = loaded
+        let keys = pickedFeedSources.filter { feedListings[$0] == nil }
+        guard !keys.isEmpty else { return }
+        // Tabs load side by side; the limiter keeps them from crowding out other extension calls.
+        await withTaskGroup(of: (String, [AidokuRunner.Listing]).self) { group in
+            for key in keys {
+                guard let source = sources.source(for: key) else { continue }
+                group.addTask {
+                    (key, (try? await MCSourceCallLimiter.shared.run { try await source.getListings() }) ?? [])
+                }
+            }
+            for await (key, loaded) in group {
+                if Task.isCancelled { return }
+                feedListings[key] = loaded
+                pickLatestTab(for: key)
+            }
         }
     }
 
