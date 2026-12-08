@@ -110,7 +110,7 @@ enum MCPanelBookmarks {
         return decoded
     }
 
-    private static func store(_ items: [MCPanelBookmark]) {
+    private static func save(_ items: [MCPanelBookmark]) {
         let data = try? JSONEncoder().encode(items)
         cached = (data, items)
         UserDefaults.standard.set(data, forKey: key)
@@ -125,11 +125,11 @@ enum MCPanelBookmarks {
         var items = all
         items.removeAll { bookmark.replaces($0) }
         items.insert(bookmark, at: 0)
-        store(items)
+        save(items)
     }
 
     static func remove(_ id: UUID) {
-        store(all.filter { $0.id != id })
+        save(all.filter { $0.id != id })
     }
 
     static var bookmarkedSlotIDs: Set<UUID> {
@@ -160,14 +160,14 @@ enum MCPanelBookmarks {
             }
             if !items.contains(where: { moved.replaces($0) }) { items.append(moved) }
         }
-        store(items)
+        save(items)
     }
 
     static func toggleChapter(entryID: UUID, slotID: UUID, store: MCCollectionStore? = nil) throws {
         let existing = all.filter { $0.isChapter && $0.slotID == slotID }
         if !existing.isEmpty {
             let ids = Set(existing.map(\.id))
-            store(all.filter { !ids.contains($0.id) })
+            save(all.filter { !ids.contains($0.id) })
             return
         }
         let store = store ?? .shared
