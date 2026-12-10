@@ -30,9 +30,9 @@
     {
       "id": "en.hentai2read",
       "name": "Hentai2Read",
-      "version": 2,
-      "iconURL": "icons/en.hentai2read-v2.png",
-      "downloadURL": "sources/en.hentai2read-v2.aix",
+      "version": 3,
+      "iconURL": "icons/en.hentai2read-v3.png",
+      "downloadURL": "sources/en.hentai2read-v3.aix",
       "languages": [
         "en"
       ],
@@ -145,9 +145,9 @@
     {
       "id": "multi.imhentai",
       "name": "IMHentai",
-      "version": 8,
-      "iconURL": "icons/multi.imhentai-v8.png",
-      "downloadURL": "sources/multi.imhentai-v8.aix",
+      "version": 9,
+      "iconURL": "icons/multi.imhentai-v9.png",
+      "downloadURL": "sources/multi.imhentai-v9.aix",
       "languages": [
         "multi"
       ],
