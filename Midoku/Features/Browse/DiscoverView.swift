@@ -296,8 +296,10 @@ enum MCArtistShelfQuery {
         var seen = Set<String>()
         let unique = interleaved.filter { manga in
             let title = MCFeedShelfQuery.titleKey(manga.title)
-            let key = title.isEmpty ? "\(manga.sourceKey)|\(manga.key)" : title
-            return seen.insert(key).inserted && seen.insert("\(manga.sourceKey)|\(manga.key)").inserted
+            let identity = "\(manga.sourceKey)|\(manga.key)"
+            // A title with no usable name is told apart by its identity alone (checking that twice dropped it).
+            guard !title.isEmpty else { return seen.insert(identity).inserted }
+            return seen.insert("title:" + title).inserted && seen.insert(identity).inserted
         }
         guard lists.count > 1 else { return unique }
         let dated: [(offset: Int, manga: AidokuRunner.Manga, time: TimeInterval?)] = unique.enumerated().map { item in
@@ -1658,6 +1660,13 @@ private struct MCDiscoverShelf: View {
 
     private var layout: MCShelfLayout { model.layout(of: feed) }
 
+    /// New since the last load; artist shelves count only what came out today, as that is all Home shows.
+    private var newCount: Int? {
+        guard let fresh = model.newKeys[feed.id] else { return nil }
+        guard feed.isArtists else { return fresh.count }
+        return model.releasedToday(feed).filter { fresh.contains($0.key) }.count
+    }
+
     /// Artist shelves say how many titles came out today; Home shows only those.
     private var subtitle: String {
         guard feed.isArtists, model.entries[feed.id] != nil else { return feed.subtitle }
@@ -1685,7 +1694,7 @@ private struct MCDiscoverShelf: View {
                             Image(systemName: feed.isFeed ? "square.grid.3x3" : feed.isArtists ? "person.2" : "magnifyingglass").font(.system(size: 14, weight: .bold)).foregroundStyle(Color.mdText3)
                         }
                         Text(feed.listingName).font(.mdDisplay(21, weight: .bold)).tracking(-0.3).foregroundStyle(Color.mdText).lineLimit(1)
-                        if let count = model.newKeys[feed.id]?.count, count > 0 {
+                        if let count = newCount, count > 0 {
                             Text("\(count) new").font(.mdMono(11, weight: .semibold)).foregroundStyle(Color(uiColor: MDColor.onAccent))
                                 .padding(.horizontal, 6).padding(.vertical, 2).background(Color.mdAccent)
                         }

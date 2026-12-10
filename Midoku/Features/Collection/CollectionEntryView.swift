@@ -417,7 +417,7 @@ struct MCEntryView: View {
         .mcErrors(store)
         .midokuAccent()
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewportSize = $0 }
-        .onChange(of: slots.map(\.id)) { _, ids in selected.formIntersection(ids) }
+        .onChange(of: entry?.slots.map(\.id) ?? []) { _, ids in selected.formIntersection(ids) }
         .onAppear { reloadBookmarkState() }
         .mdToast($toast)
         .task(id: "\(store.revision)-\(downloadRevision)") { await reloadDownloadStates() }
@@ -532,8 +532,9 @@ struct MCEntryView: View {
                 HStack {
                     Text("\(selected.count) selected").font(.mdMono(12, weight: .medium)).foregroundStyle(Color.mdText3)
                     Spacer()
-                    Button(selected.count == slots.count ? "Deselect all" : "Select all") {
-                        selected = selected.count == slots.count ? [] : Set(slots.map(\.id))
+                    let total = entry?.slots.count ?? 0
+                    Button(selected.count == total ? "Deselect all" : "Select all") {
+                        selected = selected.count == total ? [] : Set((entry?.slots ?? []).map(\.id))
                     }
                     .buttonStyle(MDGhostButtonStyle())
                     Menu {
@@ -563,7 +564,7 @@ struct MCEntryView: View {
         switch filter {
             case .all: return nil
             case .unread: return store.unreadCount(entryID: entryID)
-            case .bookmarked: return bookmarkedSlotIDs.intersection(Set(slots.map(\.id))).count
+            case .bookmarked: return (entry?.slots ?? []).reduce(0) { $0 + (bookmarkedSlotIDs.contains($1.id) ? 1 : 0) }
         }
     }
 
