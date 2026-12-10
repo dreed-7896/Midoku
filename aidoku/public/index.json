@@ -93,15 +93,15 @@
     {
       "id": "en.novelcrow",
       "name": "NovelCrow",
-      "version": 5,
-      "iconURL": "icons/en.novelcrow-v5.png",
-      "downloadURL": "sources/en.novelcrow-v5.aix",
+      "version": 6,
+      "iconURL": "icons/en.novelcrow-v6.png",
+      "downloadURL": "sources/en.novelcrow-v6.aix",
       "languages": [
         "en"
       ],
       "contentRating": 2,
       "baseURL": "https://novelcrow.com",
-      "minAppVersion": "0.7"
+      "minAppVersion": "0.8.3"
     },
     {
       "id": "en.omegascans",
