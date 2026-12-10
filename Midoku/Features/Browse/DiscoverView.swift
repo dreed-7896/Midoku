@@ -597,7 +597,9 @@ final class MCDiscoverModel: ObservableObject {
             // Keep what the shelf lists now and the newest of the rest.
             let listed = Set(items.map { "\($0.sourceKey)|\($0.key)" })
             let rest = known.filter { !listed.contains($0.key) }.sorted { $0.value > $1.value }.prefix(400)
-            known = known.filter { listed.contains($0.key) }.merging(rest, uniquingKeysWith: { first, _ in first })
+            var kept = known.filter { listed.contains($0.key) }
+            for (key, value) in rest { kept[key] = value }
+            known = kept
             changed = true
         }
         guard changed else { return }

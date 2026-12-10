@@ -263,7 +263,7 @@ extension ReaderViewController {
             guard let self, page > 0 else { return }
             // The held page's on-screen part, when it is a strip taller than the screen.
             let surfaces = (reader as? ReaderTranslationReader)?.translationSurfaces() ?? []
-            let shown = surfaces.first { $0.imageView.image === image }.flatMap { visibleBookmarkImage(in: $0.imageView) }
+            let shown = surfaces.first { $0.imageView.image === image }.flatMap { self.visibleBookmarkImage(in: $0.imageView) }
             addPanelBookmark(image: shown ?? image, chapterKey: chapterKey, page: page)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         }
