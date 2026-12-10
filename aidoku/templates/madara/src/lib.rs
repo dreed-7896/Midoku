@@ -123,12 +123,7 @@ impl<I: Impl> Madara<I> {
 				elements
 					.filter_map(|element| {
 						let link = element.select_first(&link_selector)?;
-						let title = link
-							.own_text()
-							.filter(|text| !text.trim().is_empty())
-							.or_else(|| link.text())?
-							.trim()
-							.to_owned();
+						let title = element_title(&link)?;
 						if title.is_empty() {
 							return None;
 						}
@@ -279,8 +274,7 @@ impl<I: Impl> Source for Madara<I> {
 		let params = self.params();
 		manga.title = document
 			.select_first("div.post-title h3, div.post-title h1, #manga-title > h1, h1")
-			.and_then(|element| element.own_text().filter(|text| !text.trim().is_empty()).or_else(|| element.text()))
-			.map(|title| title.trim().to_owned())
+			.and_then(|element| element_title(&element))
 			.unwrap_or(manga.title);
 		manga.cover = document
 			.select_first(with_site(params.cover_selector, "div.summary_image img, .summary_image img, .manga-thumb img"))
@@ -454,6 +448,26 @@ fn status_from_text(value: &str) -> MangaStatus {
 	} else {
 		MangaStatus::Unknown
 	}
+}
+
+/// A title without badge children ("HOT", "NEW"). Some themes nest part of the
+/// name in a child element (APC's "Title [<span>Artist</span>]"), which the
+/// element's own text would leave as empty brackets, so those use the full text.
+fn element_title(element: &aidoku::imports::html::Element) -> Option<String> {
+	let own = element.own_text().map(|text| text.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+	let title = if own.is_empty() || own.contains("[]") || own.contains("()") {
+		let full = element.text()?;
+		let mut words: Vec<&str> = full.split_whitespace().collect();
+		while words.len() > 1 && ["hot", "new", "end"].iter().any(|badge| words[0].eq_ignore_ascii_case(badge)) {
+			words.remove(0);
+		}
+		words.join(" ")
+	} else {
+		own
+	};
+	let title = title.replace(" []", "").replace("[]", "").replace(" ()", "").replace("()", "");
+	let title = title.trim();
+	(!title.is_empty()).then(|| title.into())
 }
 
 /// Strips list decorations (a "NEW" badge, a leading page count) that some
