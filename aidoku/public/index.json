@@ -4,9 +4,9 @@
     {
       "id": "en.allporncomic",
       "name": "AllPornComic",
-      "version": 4,
-      "iconURL": "icons/en.allporncomic-v4.png",
-      "downloadURL": "sources/en.allporncomic-v4.aix",
+      "version": 5,
+      "iconURL": "icons/en.allporncomic-v5.png",
+      "downloadURL": "sources/en.allporncomic-v5.aix",
       "languages": [
         "en"
       ],
@@ -17,14 +17,15 @@
     {
       "id": "en.doujins",
       "name": "Doujins",
-      "version": 3,
-      "iconURL": "icons/en.doujins-v3.png",
-      "downloadURL": "sources/en.doujins-v3.aix",
+      "version": 4,
+      "iconURL": "icons/en.doujins-v4.png",
+      "downloadURL": "sources/en.doujins-v4.aix",
       "languages": [
         "en"
       ],
       "contentRating": 2,
-      "baseURL": "https://doujins.com"
+      "baseURL": "https://doujins.com",
+      "minAppVersion": "0.7.1"
     },
     {
       "id": "en.hentai2read",
@@ -41,9 +42,9 @@
     {
       "id": "en.hentainexus",
       "name": "HentaiNexus",
-      "version": 3,
-      "iconURL": "icons/en.hentainexus-v3.png",
-      "downloadURL": "sources/en.hentainexus-v3.aix",
+      "version": 4,
+      "iconURL": "icons/en.hentainexus-v4.png",
+      "downloadURL": "sources/en.hentainexus-v4.aix",
       "languages": [
         "en"
       ],
@@ -54,22 +55,22 @@
     {
       "id": "en.hentairead",
       "name": "HentaiRead",
-      "version": 14,
-      "iconURL": "icons/en.hentairead-v14.png",
-      "downloadURL": "sources/en.hentairead-v14.aix",
+      "version": 15,
+      "iconURL": "icons/en.hentairead-v15.png",
+      "downloadURL": "sources/en.hentairead-v15.aix",
       "languages": [
         "en"
       ],
       "contentRating": 2,
       "baseURL": "https://hentairead.com",
-      "minAppVersion": "0.7"
+      "minAppVersion": "0.7.1"
     },
     {
       "id": "en.hiperdex",
       "name": "HiperDex",
-      "version": 3,
-      "iconURL": "icons/en.hiperdex-v3.png",
-      "downloadURL": "sources/en.hiperdex-v3.aix",
+      "version": 4,
+      "iconURL": "icons/en.hiperdex-v4.png",
+      "downloadURL": "sources/en.hiperdex-v4.aix",
       "languages": [
         "en"
       ],
@@ -118,9 +119,9 @@
     {
       "id": "multi.ehentai",
       "name": "E-Hentai",
-      "version": 4,
-      "iconURL": "icons/multi.ehentai-v4.png",
-      "downloadURL": "sources/multi.ehentai-v4.aix",
+      "version": 5,
+      "iconURL": "icons/multi.ehentai-v5.png",
+      "downloadURL": "sources/multi.ehentai-v5.aix",
       "languages": [
         "multi"
       ],
