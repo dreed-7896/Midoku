@@ -12,11 +12,9 @@ impl Impl for NovelCrow {
 
 	fn params(&self) -> Params {
 		Params {
-			base_url: "https://novelcrow.com",
-			manga_path: "comic",
 			popular_order: "trending",
-			latest_order: "latest",
 			ajax_chapters: true,
+			..Params::new("https://novelcrow.com", "comic")
 		}
 	}
 }

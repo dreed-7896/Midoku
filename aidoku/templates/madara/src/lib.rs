@@ -17,6 +17,44 @@ pub struct Params {
 	pub popular_order: &'static str,
 	pub latest_order: &'static str,
 	pub ajax_chapters: bool,
+	/// Site theme selectors tried before the generic Madara ones (empty = none).
+	pub card_selector: &'static str,
+	pub card_link_selector: &'static str,
+	pub cover_selector: &'static str,
+	pub status_selector: &'static str,
+	pub genre_selector: &'static str,
+	pub author_selector: &'static str,
+	pub artist_selector: &'static str,
+	/// Element inside a chapter row that holds only the chapter's name.
+	pub chapter_name_selector: &'static str,
+}
+
+impl Params {
+	pub const fn new(base_url: &'static str, manga_path: &'static str) -> Self {
+		Self {
+			base_url,
+			manga_path,
+			popular_order: "views",
+			latest_order: "latest",
+			ajax_chapters: false,
+			card_selector: "",
+			card_link_selector: "",
+			cover_selector: "",
+			status_selector: "",
+			genre_selector: "",
+			author_selector: "",
+			artist_selector: "",
+			chapter_name_selector: "",
+		}
+	}
+}
+
+const CARD_SELECTOR: &str = "div.page-item-detail, .manga__item, .c-tabs-item__content, .manga-item";
+const CARD_LINK_SELECTOR: &str = ".post-title a, a.manga-item__link, h3 a, h2 a";
+
+/// `specific, generic` when the site supplies its own selector.
+fn with_site(site: &str, generic: &str) -> String {
+	if site.is_empty() { generic.into() } else { format!("{site}, {generic}") }
 }
 
 pub trait Impl {
@@ -78,20 +116,32 @@ impl<I: Impl> Madara<I> {
 
 	fn parse_cards(&self, document: &aidoku::imports::html::Document) -> Vec<Manga> {
 		document
-			.select("div.page-item-detail, .manga__item, .c-tabs-item__content, .manga-item")
+			.select(with_site(self.params().card_selector, CARD_SELECTOR))
 			.map(|elements| {
+				let link_selector = with_site(self.params().card_link_selector, CARD_LINK_SELECTOR);
+				let mut seen: Vec<String> = Vec::new();
 				elements
 					.filter_map(|element| {
-						let link = element
-							.select_first(".post-title a, a.manga-item__link, h3 a, h2 a")?;
-						let title = link.text()?.trim().to_owned();
+						let link = element.select_first(&link_selector)?;
+						let title = link
+							.own_text()
+							.filter(|text| !text.trim().is_empty())
+							.or_else(|| link.text())?
+							.trim()
+							.to_owned();
 						if title.is_empty() {
 							return None;
 						}
 						let href = link.attr("abs:href").or_else(|| link.attr("href"))?;
+						let key = self.manga_key(self.absolute_url(&href));
+						// Nested card selectors can match the same title twice.
+						if seen.contains(&key) {
+							return None;
+						}
+						seen.push(key.clone());
 						let cover = element.select_first("img").and_then(|image| self.image_url(&image));
 						Some(Manga {
-							key: self.manga_key(self.absolute_url(&href)),
+							key,
 							title,
 							cover,
 							content_rating: ContentRating::NSFW,
@@ -133,7 +183,7 @@ impl<I: Impl> Madara<I> {
 		let document = Request::get(url)?.html()?;
 		let entries = self.parse_cards(&document);
 		let has_next_page = document
-			.select_first("div.nav-previous, a.nextpostslink, a[rel=next], .pagination .next")
+			.select_first("div.nav-previous, a.nextpostslink, a[rel=next], .pagination .next, #navigation-ajax")
 			.is_some();
 		Ok(MangaPageResult { entries, has_next_page })
 	}
@@ -149,17 +199,32 @@ impl<I: Impl> Madara<I> {
 				elements
 					.filter_map(|element| {
 						let link = element.select_first("a")?;
+						let raw_href = link.attr("href").unwrap_or_default();
+						// Locked chapters link to "#" until bought.
+						if raw_href.trim().starts_with('#') || raw_href.trim().starts_with("javascript:") {
+							return None;
+						}
 						let href = link.attr("abs:href").or_else(|| link.attr("href"))?;
-						let title = link.text().map(|text| text.trim().to_owned());
-						let chapter_number = title.as_ref().and_then(|text| extract_number(text));
-						let release = element.select_first(".chapter-release-date, .chapter-release, time");
-						let date_uploaded = release.and_then(|release| {
+						let name_selector = self.params().chapter_name_selector;
+						let title = (!name_selector.is_empty())
+							.then(|| element.select_first(name_selector).and_then(|name| name.text()))
+							.flatten()
+							.or_else(|| link.text())
+							.map(|text| clean_chapter_title(&text))
+							.filter(|text| !text.is_empty());
+						let chapter_number = title.as_deref().and_then(chapter_number_from_title);
+						let release = element.select_first(".chapter-release-date, .chapter-release, [class*=chapter-date], [class*=-ct-date], time");
+						let date_uploaded = element
+							.select_first("span a[title]")
+							.and_then(|date| date.attr("title"))
+							.and_then(|value| parse_release_date(&value))
+							.or_else(|| release.and_then(|release| {
 							release.attr("datetime").and_then(|value| parse_release_date(&value))
 								.or_else(|| release.attr("title").and_then(|value| parse_release_date(&value)))
 								.or_else(|| release.select_first("[datetime]").and_then(|date| date.attr("datetime")).and_then(|value| parse_release_date(&value)))
 								.or_else(|| release.select_first("[title]").and_then(|date| date.attr("title")).and_then(|value| parse_release_date(&value)))
 								.or_else(|| release.text().and_then(|value| parse_release_date(&value)))
-						});
+						}));
 						Some(Chapter {
 							key: self.absolute_url(&href),
 							title,
@@ -211,34 +276,45 @@ impl<I: Impl> Source for Madara<I> {
 		let manga_url = self.absolute_url(&manga.key);
 		let document = Request::get(&manga_url)?.html()?;
 
+		let params = self.params();
 		manga.title = document
 			.select_first("div.post-title h3, div.post-title h1, #manga-title > h1, h1")
-			.and_then(|element| element.text())
+			.and_then(|element| element.own_text().filter(|text| !text.trim().is_empty()).or_else(|| element.text()))
+			.map(|title| title.trim().to_owned())
 			.unwrap_or(manga.title);
 		manga.cover = document
-			.select_first("div.summary_image img, .summary_image img, .manga-thumb img")
+			.select_first(with_site(params.cover_selector, "div.summary_image img, .summary_image img, .manga-thumb img"))
 			.and_then(|element| self.image_url(&element))
 			.or(manga.cover);
 		manga.authors = collect_text(
 			&document,
-			"div.author-content > a, div.manga-authors > a, a[href*='/author/']",
+			&with_site(params.author_selector, "div.author-content > a, div.manga-authors > a, a[href*='/author/']"),
 		);
 		manga.artists = collect_text(
 			&document,
-			"div.artist-content > a, a[href*='/artist/']",
+			&with_site(params.artist_selector, "div.artist-content > a, a[href*='/artist/']"),
 		);
+		if manga.authors.is_none() {
+			manga.authors = manga.artists.clone();
+		}
 		manga.description = document
-			.select_first("div.description-summary div.summary__content, div.summary_content div.manga-excerpt, .description-summary")
+			.select_first("div.description-summary div.summary__content, div.summary_content div.post-content_item > h5 + div, div.summary_content div.manga-excerpt, .description-summary")
 			.and_then(|element| element.text())
 			.filter(|value| !value.trim().is_empty());
 		manga.tags = collect_text(
 			&document,
-			"div.genres-content a, div.tags-content a, a[href*='/manga-genre/'], a[href*='/tag/']",
+			&with_site(params.genre_selector, "div.genres-content a, div.tags-content a, a[href*='/manga-genre/'], a[href*='/tag/']"),
 		);
-		manga.status = document
-			.select("div.summary-content, div.summary-heading:contains(Status) + div")
-			.and_then(|mut elements| elements.next_back())
-			.and_then(|element| element.text())
+		let site_status = (!params.status_selector.is_empty())
+			.then(|| document.select_first(params.status_selector).and_then(|element| element.text()))
+			.flatten();
+		manga.status = site_status
+			.or_else(|| {
+				document
+					.select("div.summary-content, div.summary-heading:contains(Status) + div")
+					.and_then(|mut elements| elements.next_back())
+					.and_then(|element| element.text())
+			})
 			.map(|status| status_from_text(&status))
 			.unwrap_or(MangaStatus::Unknown);
 		manga.url = Some(manga_url.clone());
@@ -354,11 +430,13 @@ fn collect_text(
 	selector: &str,
 ) -> Option<Vec<String>> {
 	document.select(selector).and_then(|elements| {
-		let values = elements
-			.filter_map(|element| element.text())
-			.map(|text| text.trim().to_owned())
-			.filter(|text| !text.is_empty())
-			.collect::<Vec<_>>();
+		let mut values: Vec<String> = Vec::new();
+		for text in elements.filter_map(|element| element.text()) {
+			let text = text.trim();
+			if !text.is_empty() && !text.eq_ignore_ascii_case("updating") && !values.iter().any(|value| value == text) {
+				values.push(text.to_owned());
+			}
+		}
 		(!values.is_empty()).then_some(values)
 	})
 }
@@ -378,18 +456,82 @@ fn status_from_text(value: &str) -> MangaStatus {
 	}
 }
 
-fn extract_number(value: &str) -> Option<f32> {
-	let mut found = String::new();
-	let mut started = false;
-	for ch in value.chars() {
-		if ch.is_ascii_digit() || (started && ch == '.') {
-			found.push(ch);
-			started = true;
-		} else if started {
+/// Strips list decorations (a "NEW" badge, a leading page count) that some
+/// themes put inside the chapter link.
+pub fn clean_chapter_title(value: &str) -> String {
+	let words: Vec<&str> = value.split_whitespace().collect();
+	let mut index = 0;
+	while index < words.len() {
+		let word = words[index];
+		if word.eq_ignore_ascii_case("new") || word.eq_ignore_ascii_case("hot") {
+			index += 1;
+		} else if word.chars().all(|ch| ch.is_ascii_digit())
+			&& words.get(index + 1).is_some_and(|unit| {
+				["pages", "page", "pgs", "p"].iter().any(|known| unit.eq_ignore_ascii_case(known))
+			})
+		{
+			index += 2;
+		} else {
 			break;
 		}
 	}
-	found.parse().ok()
+	// Never strip the whole title (a chapter literally named "New").
+	if index >= words.len() {
+		return words.join(" ");
+	}
+	words[index..].join(" ")
+}
+
+fn number_at(value: &str) -> Option<f32> {
+	let mut found = String::new();
+	for ch in value.chars() {
+		if ch.is_ascii_digit() || (ch == '.' && !found.is_empty() && !found.contains('.')) {
+			found.push(ch);
+		} else {
+			break;
+		}
+	}
+	found.trim_end_matches('.').parse().ok()
+}
+
+/// Chapter number from a title: "Chapter 12", "Ch. 3.5", "Episode 4", else a
+/// leading number ("2 . Title"). Bracketed credits and volume numbers are ignored.
+pub fn chapter_number_from_title(value: &str) -> Option<f32> {
+	let mut text = String::new();
+	let mut depth = 0;
+	for ch in value.to_ascii_lowercase().chars() {
+		match ch {
+			'[' | '(' | '{' => depth += 1,
+			']' | ')' | '}' => depth = (depth as i32 - 1).max(0) as usize,
+			_ if depth == 0 => text.push(ch),
+			_ => {}
+		}
+	}
+	for keyword in ["chapter", "chap.", "chap", "ch.", "ch", "episode", "ep.", "ep", "part"] {
+		let mut search = text.as_str();
+		while let Some(index) = search.find(keyword) {
+			let before_ok = search[..index].chars().next_back().is_none_or(|ch| !ch.is_ascii_alphabetic());
+			let after = search[index + keyword.len()..].trim_start_matches([' ', '.', '#', ':', '-']);
+			if before_ok
+				&& let Some(number) = number_at(after)
+			{
+				return Some(number);
+			}
+			search = &search[index + keyword.len()..];
+		}
+	}
+	// Skip a leading volume marker, then take the first number.
+	let mut rest = text.trim_start();
+	for prefix in ["volume", "vol.", "vol"] {
+		if let Some(after) = rest.strip_prefix(prefix) {
+			let after = after.trim_start_matches([' ', '.']);
+			let digits = after.chars().take_while(|ch| ch.is_ascii_digit() || *ch == '.').count();
+			rest = &after[digits..];
+			break;
+		}
+	}
+	let start = rest.find(|ch: char| ch.is_ascii_digit())?;
+	number_at(&rest[start..])
 }
 
 /// Dates supplied by the website only; absent/unrecognized dates remain absent.

@@ -9,7 +9,7 @@ use aidoku::{
 		vec::Vec,
 	},
 	helpers::uri::QueryParameters,
-	imports::net::Request,
+	imports::{net::Request, std::parse_date_with_options},
 	prelude::*,
 	Chapter, ContentRating, DeepLinkHandler, DeepLinkResult, FilterValue, Home, HomeLayout,
 	ImageRequestProvider, Listing, ListingProvider, Manga, MangaPageResult, MangaStatus, Page,
@@ -76,10 +76,11 @@ impl HentaiRead {
 	}
 
 	fn parse_manga_item(element: &aidoku::imports::html::Element) -> Option<Manga> {
-		let link = element.select_first("h3 a[href*='/hentai/']")?;
+		let link = element.select_first("h3 a[href*='/hentai/'], a.manga-item__link[href*='/hentai/'], a.manga-item__link")?;
 		let title = link
 			.attr("title")
 			.filter(|title| !title.trim().is_empty())
+			.or_else(|| link.own_text().filter(|text| !text.trim().is_empty()))
 			.or_else(|| link.text())?
 			.trim()
 			.to_owned();
@@ -119,7 +120,7 @@ impl HentaiRead {
 					// The collection's blue circular badge contains the chapter number.
 					// Parse only number badges so the rating and page count cannot be mistaken for it.
 					let number = element
-						.select("[data-chapter-number], [class*='chapter-number'], [class*='rounded-full']")
+						.select(".collection-badge, [data-chapter-number], [class*='chapter-number'], [class*='rounded-full']")
 						.and_then(|badges| badges.filter_map(|badge| {
 							badge.attr("data-chapter-number").or_else(|| badge.text())
 								.and_then(|value| value.trim().parse::<f32>().ok())
@@ -480,13 +481,61 @@ impl HentaiRead {
 
 	fn text_list(document: &aidoku::imports::html::Document, selector: &str) -> Option<Vec<String>> {
 		document.select(selector).and_then(|elements| {
-			let values = elements
-				.filter_map(|element| element.text())
-				.map(|value| value.trim().to_owned())
-				.filter(|value| !value.is_empty())
-				.collect::<Vec<_>>();
+			let mut values: Vec<String> = Vec::new();
+			for value in elements.filter_map(|element| element.text()) {
+				let value = value.trim();
+				if !value.is_empty() && !values.iter().any(|known| known == value) {
+					values.push(value.to_owned());
+				}
+			}
 			(!values.is_empty()).then_some(values)
 		})
+	}
+
+	/// "Label: a, b" for each taxonomy the gallery lists (Keiyoushi's description).
+	fn description(document: &aidoku::imports::html::Document) -> Option<String> {
+		let mut lines: Vec<String> = Vec::new();
+		for (label, path) in [
+			("Characters", "characters"),
+			("Parodies", "parody"),
+			("Circles", "circle"),
+			("Convention", "convention"),
+			("Scanlators", "scanlator"),
+		] {
+			if let Some(values) = Self::text_list(document, &format!("a[href*='/{path}/'] span:first-of-type")) {
+				lines.push(format!("{label}: {}", values.join(", ")));
+			}
+		}
+		if let Some(titles) = document.select_first(".manga-titles h2").and_then(|element| element.text()) {
+			let titles: Vec<String> = titles
+				.split('|')
+				.map(|title| title.trim())
+				.filter(|title| !title.is_empty())
+				.map(|title| format!("- {title}"))
+				.collect();
+			if !titles.is_empty() {
+				lines.push(format!("Alternative titles:\n{}", titles.join("\n")));
+			}
+		}
+		if let Some(pages) = document
+			.select(".items-center:contains(pages:)")
+			.and_then(|elements| elements.text())
+			.filter(|value| !value.trim().is_empty())
+		{
+			lines.push(pages.trim().into());
+		}
+		(!lines.is_empty()).then(|| lines.join("\n\n"))
+	}
+
+	/// The gallery's "Uploaded:" field, e.g. "June 3, 2024 10:15 pm".
+	fn uploaded(document: &aidoku::imports::html::Document) -> Option<i64> {
+		let value = document
+			.select_first(".text-primary:contains(uploaded:) + div")
+			.and_then(|element| element.text())?;
+		let value = value.trim();
+		["MMMM d, yyyy h:mm a", "MMMM d, yyyy"]
+			.iter()
+			.find_map(|format| parse_date_with_options(value, format, "en_US_POSIX", "UTC"))
 	}
 
 	fn extract_base64(script: &str) -> Option<&str> {
@@ -667,7 +716,8 @@ impl Source for HentaiRead {
 		let document = Request::get(&details_url)?.html()?;
 		manga.title = document
 			.select_first("div.post-title h1, .manga-title h1, h1")
-			.and_then(|element| element.text())
+			.and_then(|element| element.own_text().filter(|text| !text.trim().is_empty()).or_else(|| element.text()))
+			.map(|title| title.trim().to_owned())
 			.unwrap_or(manga.title);
 		manga.cover = document
 			.select_first("meta[name='twitter:image']")
@@ -688,10 +738,9 @@ impl Source for HentaiRead {
 			manga.artists = manga.authors.clone();
 		}
 		manga.tags = Self::text_list(&document, "a[href*='/tag/'] span:first-of-type");
-		manga.description = document
-			.select_first(".manga-titles h2")
-			.and_then(|element| element.text())
-			.map(|titles| format!("Alternative titles: {titles}"));
+		manga.description = Self::description(&document);
+		let scanlators = Self::text_list(&document, "a[href*='/scanlator/'] span:first-of-type");
+		let uploaded = Self::uploaded(&document);
 		if is_collection {
 			manga.title = collection_title;
 		}
@@ -721,6 +770,8 @@ impl Source for HentaiRead {
 					key: manga.key.clone(),
 					title: Some("Chapter".into()),
 					chapter_number: Some(1.0),
+					date_uploaded: uploaded,
+					scanlators,
 					url: Some(url),
 					language: Some("en".into()),
 					..Default::default()

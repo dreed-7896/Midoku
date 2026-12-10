@@ -219,9 +219,14 @@ impl Source for HentaiNexus {
 
 	fn get_page_list(&self, _manga: Manga, chapter: Chapter) -> Result<Vec<Page>> {
 		let document = Request::get(Self::absolute_url(&chapter.key))?.html()?;
+		// Scan scripts directly: `:containsData` is a Jsoup extension.
 		let script = document
-			.select_first("script:containsData(initReader)")
-			.and_then(|element| element.data())
+			.select("script")
+			.and_then(|scripts| {
+				scripts
+					.filter_map(|element| element.data().or_else(|| element.html()))
+					.find(|data| data.contains("initReader("))
+			})
 			.ok_or_else(|| aidoku::AidokuError::message("Reader data was not found"))?;
 		let encoded = script
 			.split("initReader(\"")

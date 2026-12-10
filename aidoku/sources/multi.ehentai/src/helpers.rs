@@ -13,6 +13,27 @@ use aidoku::{
 	prelude::*,
 };
 
+/// E-Hentai answers with a plain-text notice instead of a page when an IP is
+/// throttled; surface it instead of showing an empty list.
+fn check_access(doc: &Document) -> Result<()> {
+	let text = doc
+		.select_first("body")
+		.and_then(|body| body.text())
+		.unwrap_or_default();
+	let lower = text.to_ascii_lowercase();
+	if lower.contains("temporarily banned") || lower.contains("ip address has been") {
+		let detail = text
+			.find("The ban expires")
+			.map(|index| text[index..].trim().trim_end_matches('.').to_string())
+			.unwrap_or_default();
+		if detail.is_empty() {
+			bail!("E-Hentai temporarily blocked this IP for too many requests. Wait a while, then retry.");
+		}
+		bail!("E-Hentai temporarily blocked this IP for too many requests. {detail}.");
+	}
+	Ok(())
+}
+
 pub fn eh_get_html(url: &str, cookies: &str, user_agent: &str) -> Result<Document> {
 	let do_request = |cookie_header: &str| -> Result<Response> {
 		Ok(Request::get(url)?
@@ -29,7 +50,12 @@ pub fn eh_get_html(url: &str, cookies: &str, user_agent: &str) -> Result<Documen
 		refresh_igneous_from_set_cookie(&set_cookie);
 	}
 
+	let status = resp.status_code();
 	let doc = resp.get_html()?;
+	check_access(&doc)?;
+	if status >= 500 {
+		bail!("E-Hentai is unavailable right now (HTTP {status}).");
+	}
 
 	if url.contains("exhentai.org") {
 		let is_rejected = doc

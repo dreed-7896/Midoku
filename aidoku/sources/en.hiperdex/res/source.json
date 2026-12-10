@@ -2,7 +2,7 @@
 	"info": {
 		"id": "en.hiperdex",
 		"name": "HiperDex",
-		"version": 3,
+		"version": 4,
 		"url": "https://hiperdex.tv",
 		"contentRating": 2,
 		"languages": ["en"]

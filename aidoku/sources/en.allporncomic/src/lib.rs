@@ -10,13 +10,18 @@ impl Impl for AllPornComic {
 		Self
 	}
 
+	// The site moved to a custom "mdr" theme; selectors follow Keiyoushi's AllPornComic.
 	fn params(&self) -> Params {
 		Params {
-			base_url: "https://allporncomic.com",
-			manga_path: "porncomic",
-			popular_order: "views",
-			latest_order: "latest",
-			ajax_chapters: false,
+			card_selector: "div.page-item-detail, .mdr-sr-card",
+			card_link_selector: ".mdr-cg-title a, .mdr-sr-title a",
+			cover_selector: ".mdr-ci-cover img",
+			status_selector: ".mdr-ci-pill[class*=status-]",
+			genre_selector: ".mdr-ci-details dt:contains(Genre) + dd a",
+			author_selector: ".mdr-ci-details dt:contains(Author) + dd a",
+			artist_selector: ".mdr-ci-details dt:contains(Artist) + dd a",
+			chapter_name_selector: ".mdr-ct-name",
+			..Params::new("https://allporncomic.com", "porncomic")
 		}
 	}
 }

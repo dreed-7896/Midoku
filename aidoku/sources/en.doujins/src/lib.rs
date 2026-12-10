@@ -3,7 +3,7 @@
 use aidoku::{
 	alloc::{borrow::ToOwned, format, string::{String, ToString}, vec, vec::Vec},
 	helpers::uri::QueryParameters,
-	imports::{net::Request, std::current_date},
+	imports::{net::Request, std::{current_date, parse_date_with_options}},
 	prelude::*,
 	Chapter, ContentRating, DeepLinkHandler, DeepLinkResult, FilterValue, Home, HomeLayout,
 	ImageRequestProvider, Listing, ListingProvider, Manga, MangaPageResult, MangaStatus, Page,
@@ -12,7 +12,9 @@ use aidoku::{
 use serde::Deserialize;
 
 const BASE_URL: &str = "https://doujins.com";
-const PAGE_DAYS: i64 = 3;
+/// Days per Latest page. Uploads are dated at UTC midnight and arrive in batches,
+/// so a short window can come back empty.
+const PAGE_DAYS: i64 = 7;
 
 #[derive(Deserialize)]
 struct LatestResponse {
@@ -29,6 +31,8 @@ struct LatestFolder {
 	#[serde(default)]
 	tags: Vec<Tag>,
 	thumbnail2: Option<String>,
+	thumbnail: Option<String>,
+	created_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -102,14 +106,18 @@ impl Doujins {
 	}
 
 	fn latest(page: i32) -> Result<MangaPageResult> {
-		let end = current_date() + 86_400 - PAGE_DAYS * 86_400 * i64::from(page - 1);
+		// Whole UTC days ending tomorrow, as the site expects (and Keiyoushi does).
+		let tomorrow = (current_date().div_euclid(86_400) + 1) * 86_400;
+		let end = tomorrow - PAGE_DAYS * 86_400 * i64::from(page.max(1) - 1);
 		let start = end - PAGE_DAYS * 86_400;
 		let response: LatestResponse = Request::get(format!(
 			"{BASE_URL}/folders?start={start}&end={end}"
 		))?
 		.json_owned()?;
-		let entries = response
-			.folders
+		let mut folders = response.folders;
+		// Newest first; ISO dates sort lexically.
+		folders.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+		let entries = folders
 			.into_iter()
 			.filter_map(|folder| {
 				let absolute_url = Self::absolute_url(&folder.link);
@@ -119,7 +127,11 @@ impl Doujins {
 						.unwrap_or(&folder.link)
 						.into(),
 					title: folder.name,
-					cover: folder.thumbnail2,
+					// thumbnail2 is a srcset entry ("url 2x").
+					cover: folder
+						.thumbnail2
+						.and_then(|value| value.split_whitespace().next().map(String::from))
+						.or(folder.thumbnail),
 					artists: folder.artist_list.map(|artist| vec![artist]),
 					tags: Some(folder.tags.into_iter().map(|tag| tag.tag).collect()),
 					content_rating: ContentRating::NSFW,
@@ -174,10 +186,53 @@ impl Source for Doujins {
 			(!values.is_empty()).then_some(values)
 		});
 		manga.authors = manga.artists.clone();
-		manga.tags = document.select(".tag-area a").and_then(|elements| {
-			let values = elements.filter_map(|item| item.text()).collect::<Vec<_>>();
-			(!values.is_empty()).then_some(values)
-		});
+		// Only the gallery's own tag area; later ones belong to related galleries.
+		manga.tags = document
+			.select_first(".tag-area")
+			.and_then(|area| area.select("a"))
+			.and_then(|elements| {
+				let mut values: Vec<String> = Vec::new();
+				for value in elements.filter_map(|item| item.text()) {
+					let value = value.trim();
+					if !value.is_empty() && !values.iter().any(|known| known == value) {
+						values.push(value.to_owned());
+					}
+				}
+				(!values.is_empty()).then_some(values)
+			});
+		let scanlators = document
+			.select("div.folder-message:contains(Translated)")
+			.and_then(|elements| elements.text())
+			.and_then(|text| text.split_once("by:").map(|(_, name)| name.trim().to_owned()))
+			.filter(|name| !name.is_empty())
+			.map(|name| vec![name]);
+		// "December 8, 2026 • 219 images"
+		let date_uploaded = document
+			.select(".text-md-right.text-sm-left > .folder-message")
+			.and_then(|elements| elements.text())
+			.and_then(|text| {
+				// Drop the ordinal suffix: "December 8th, 2026" -> "December 8, 2026".
+				let raw = text.split('•').next().unwrap_or_default().trim();
+				let mut date = String::new();
+				let mut previous_digit = false;
+				let mut chars = raw.chars().peekable();
+				while let Some(ch) = chars.next() {
+					if previous_digit && ch.is_ascii_alphabetic() {
+						let next = chars.peek().copied();
+						let pair: String = [Some(ch), next].iter().flatten().collect();
+						if ["st", "nd", "rd", "th"].contains(&pair.to_ascii_lowercase().as_str()) {
+							chars.next();
+							previous_digit = false;
+							continue;
+						}
+					}
+					previous_digit = ch.is_ascii_digit();
+					date.push(ch);
+				}
+				["MMMM d, yyyy", "MMM d, yyyy", "MMMM d yyyy"]
+					.iter()
+					.find_map(|format| parse_date_with_options(&date, format, "en_US_POSIX", "UTC"))
+			});
 		manga.url = Some(url.clone());
 		manga.status = MangaStatus::Completed;
 		manga.update_strategy = UpdateStrategy::Never;
@@ -187,6 +242,8 @@ impl Source for Doujins {
 				key: manga.key.clone(),
 				title: Some("Chapter".into()),
 				chapter_number: Some(1.0),
+				date_uploaded,
+				scanlators,
 				url: Some(url),
 				language: Some("en".into()),
 				..Default::default()

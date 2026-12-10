@@ -6,7 +6,11 @@ use aidoku::{
 	Source,
 	alloc::{String, Vec, string::ToString, vec},
 	helpers::uri::{QueryParameters, encode_uri_component},
-	imports::{error::AidokuError, net::Request, std::parse_date},
+	imports::{
+		error::AidokuError,
+		net::{Request, TimeUnit, set_rate_limit},
+		std::parse_date,
+	},
 	prelude::*,
 };
 
@@ -26,6 +30,9 @@ struct EHentai;
 
 impl Source for EHentai {
 	fn new() -> Self {
+		// E-Hentai bans IPs for bursts of page loads, which Midoku's parallel
+		// Home shelves can produce.
+		set_rate_limit(4, 1, TimeUnit::Seconds);
 		Self
 	}
 

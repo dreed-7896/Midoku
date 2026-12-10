@@ -2,13 +2,13 @@
 	"info": {
 		"id": "en.hentairead",
 		"name": "HentaiRead",
-		"version": 14,
+		"version": 15,
 		"url": "https://hentairead.com",
 		"contentRating": 2,
 		"languages": [
 			"en"
 		],
-		"minAppVersion": "0.7"
+		"minAppVersion": "0.7.1"
 	},
 	"listings": [
 		{
