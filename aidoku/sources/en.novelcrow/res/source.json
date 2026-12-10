@@ -2,11 +2,11 @@
 	"info": {
 		"id": "en.novelcrow",
 		"name": "NovelCrow",
-		"version": 5,
+		"version": 6,
 		"url": "https://novelcrow.com",
 		"contentRating": 2,
 		"languages": ["en"],
-		"minAppVersion": "0.7"
+		"minAppVersion": "0.8.3"
 	},
 	"listings": [
 		{

@@ -40,17 +40,12 @@ jobs:
       - name: Package sources
         run: |
           for source in aidoku/sources/*; do
-            if [ "$(basename "$source")" = "en.novelcrow" ]; then
-              cp aidoku/prebuilt/en.novelcrow.aix "$source/package.aix"
-              continue
-            fi
             aidoku package "$source"
           done
 
       - name: Verify packages
         run: |
-          find aidoku/sources -name package.aix \
-            ! -path "*/en.novelcrow/*" -print0 | xargs -0 aidoku verify
+          find aidoku/sources -name package.aix -print0 | xargs -0 aidoku verify
 
       - name: Build source list
         run: |
