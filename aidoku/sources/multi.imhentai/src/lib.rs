@@ -99,9 +99,8 @@ impl IMHentai {
 						let title = element
 							.select_first(".caption")
 							.and_then(|caption| caption.text())
-							.or_else(|| link.attr("title"))?
-							.trim()
-							.to_owned();
+							.or_else(|| link.attr("title"))
+							.map(|title| unescape_entities(title.trim()))?;
 						if title.is_empty() {
 							return None;
 						}
@@ -550,6 +549,20 @@ impl DeepLinkHandler for IMHentai {
 			key: format!("/gallery/{id}/"),
 		}))
 	}
+}
+
+/// Listing captions are HTML-encoded twice ("&amp;#039;"), so one layer survives parsing.
+fn unescape_entities(value: &str) -> String {
+	if !value.contains('&') {
+		return value.into();
+	}
+	value
+		.replace("&#039;", "'")
+		.replace("&#39;", "'")
+		.replace("&quot;", "\"")
+		.replace("&lt;", "<")
+		.replace("&gt;", ">")
+		.replace("&amp;", "&")
 }
 
 register_source!(
