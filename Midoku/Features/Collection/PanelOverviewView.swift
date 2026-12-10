@@ -226,10 +226,22 @@ final class MCPanelOverviewLoader {
 
     /// The same framing as the sample, sharp enough for the long-press preview.
     func previewImage(chapter: MCLibraryChapter, selection: MCChapterPageSelection?, page: Int) async -> UIImage? {
+        await pageImage(chapter: chapter, selection: selection, page: page, width: Self.previewWidth)
+    }
+
+    /// How many pages the chapter shows (its split's pages for a split chapter); nil when the list can't load.
+    func pageCount(chapter: MCLibraryChapter, selection: MCChapterPageSelection?) async -> Int? {
+        guard let list = await pageList(for: chapter) else { return nil }
+        return selection.map { $0.indices(pageCount: list.pages.count).count } ?? list.pages.count
+    }
+
+    /// One page of the chapter, framed like the samples. Pages count the chapter's visible pages from 1.
+    func pageImage(chapter: MCLibraryChapter, selection: MCChapterPageSelection?, page: Int,
+                   width: CGFloat = MCPanelOverviewLoader.sampleWidth) async -> UIImage? {
         guard let list = await pageList(for: chapter) else { return nil }
         let visible = selection.map { $0.indices(pageCount: list.pages.count) } ?? Array(list.pages.indices)
         guard visible.indices.contains(page - 1) else { return nil }
-        return await image(for: list.pages[visible[page - 1]], sourceKey: list.sourceKey, width: Self.previewWidth)
+        return await image(for: list.pages[visible[page - 1]], sourceKey: list.sourceKey, width: width)
     }
 
     private func pageList(for chapter: MCLibraryChapter) async -> (pages: [AidokuRunner.Page], sourceKey: String)? {
@@ -313,6 +325,7 @@ struct MCPanelOverviewView: View {
     @State private var store = MCCollectionStore.shared
     @State private var loader = MCPanelOverviewLoader()
     @State private var reader: MCReaderSheet?
+    @State private var panels: MCChapterPanelsTarget?
     @State private var toast: MDToastMessage?
     @AppStorage("Collection.panelOverview.samples") private var sampleCount = 4
     @AppStorage("Collection.panelOverview.newestFirst") private var newestFirst = false
@@ -343,7 +356,8 @@ struct MCPanelOverviewView: View {
                         MDSectionLabel(text: section).padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 2)
                     }
                     MCPanelOverviewRow(item: item, count: sampleCount, loader: loader,
-                                       open: { page, panels in open(item, page: page, panels: panels) },
+                                       open: { page in open(item, page: page) },
+                                       showPanels: { panels = MCChapterPanelsTarget(entryID: item.entryID, slotID: item.slot.id) },
                                        bookmark: { page, image in bookmark(item, page: page, image: image) })
                 }
             }
@@ -351,7 +365,7 @@ struct MCPanelOverviewView: View {
         }
         .overlay {
             if items.isEmpty {
-                UnavailableView("No chapters", systemImage: "square.grid.3x3", description: Text("This entry has no chapters to preview."))
+                UnavailableView("No chapters", systemImage: "rectangle.3.group", description: Text("This entry has no chapters to preview."))
             }
         }
         .background(Color.mdBg)
@@ -359,6 +373,7 @@ struct MCPanelOverviewView: View {
         .navigationTitle("Panel overview")
         .toolbar(.hidden, for: .navigationBar)
         .modifier(MCReaderPresentation(sheet: $reader))
+        .navigationDestination(item: $panels) { MCChapterPanelsView(target: $0, loader: loader) }
         .mcErrors(store)
         .mdToast($toast)
         .midokuAccent()
@@ -394,10 +409,9 @@ struct MCPanelOverviewView: View {
         .overlay(alignment: .bottom) { Rectangle().fill(Color.mdLine).frame(height: 1) }
     }
 
-    private func open(_ item: MCPanelOverviewItem, page: Int?, panels: Bool) {
+    private func open(_ item: MCPanelOverviewItem, page: Int?) {
         do {
-            reader = MCReaderSheet(sequence: try MCReaderSequence(entryID: item.entryID, slotID: item.slot.id),
-                                   startPage: page, showPanels: panels)
+            reader = MCReaderSheet(sequence: try MCReaderSequence(entryID: item.entryID, slotID: item.slot.id), startPage: page)
         } catch { store.error = error.localizedDescription }
     }
 
@@ -405,7 +419,7 @@ struct MCPanelOverviewView: View {
         do {
             try MCPanelBookmarks.addPanel(entryID: item.entryID, slotID: item.slot.id, page: page, image: image)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
-            toast = .done("Panel bookmarked", systemImage: "bookmark")
+            toast = .done("Panel bookmarked", systemImage: "bookmark.square")
         } catch { store.error = "This chapter is no longer available in your library." }
     }
 }
@@ -414,7 +428,8 @@ private struct MCPanelOverviewRow: View {
     let item: MCPanelOverviewItem
     let count: Int
     let loader: MCPanelOverviewLoader
-    let open: (Int?, Bool) -> Void
+    let open: (Int?) -> Void
+    let showPanels: () -> Void
     let bookmark: (Int, UIImage) -> Void
 
     @State private var visible = false
@@ -427,7 +442,7 @@ private struct MCPanelOverviewRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button { open(nil, true) } label: {
+            Button(action: showPanels) {
                 HStack(spacing: 8) {
                     if item.read {
                         Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.mdText3)
@@ -467,13 +482,13 @@ private struct MCPanelOverviewRow: View {
     @ViewBuilder private func cell(_ index: Int) -> some View {
         let page = pages.indices.contains(index) ? pages[index] : nil
         if let image = images[index], let page {
-            Button { open(page, false) } label: { box { Image(uiImage: image).resizable().scaledToFit() } }
+            Button { open(page) } label: { box { Image(uiImage: image).resizable().scaledToFit() } }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Page \(page)")
                 .contextMenu {
-                    Button("Open at page \(page)", systemImage: "book") { afterMenu { open(page, false) } }
-                    Button("Bookmark panel", systemImage: "bookmark") { bookmark(page, image) }
-                    Button("View chapter panels", systemImage: "square.grid.3x3") { afterMenu { open(nil, true) } }
+                    Button("Open at page \(page)", systemImage: "book") { afterMenu { open(page) } }
+                    Button("Bookmark panel", systemImage: "bookmark.square") { bookmark(page, image) }
+                    Button("View chapter panels", systemImage: "square.grid.3x3") { afterMenu(showPanels) }
                 } preview: {
                     MCPanelQuickView(image: image) {
                         await loader.previewImage(chapter: item.chapter, selection: selection, page: page)
@@ -542,5 +557,179 @@ struct MCPanelQuickView: View {
         let aspect = max(0.05, imageSize.height / max(1, imageSize.width))
         let width = min(maxWidth, maxHeight / aspect)
         return CGSize(width: width, height: width * aspect)
+    }
+}
+
+// MARK: - One chapter's pages
+
+/// A chapter to show page by page, by its slot in a personal title.
+struct MCChapterPanelsTarget: Hashable, Identifiable {
+    let entryID: UUID
+    let slotID: UUID
+    var id: UUID { slotID }
+}
+
+/// Every page of one chapter as a grid, without opening the reader. Pages load as they scroll into
+/// view; tapping one opens the reader there, holding one bookmarks it or shows it larger.
+struct MCChapterPanelsView: View {
+    let target: MCChapterPanelsTarget
+    /// Shared with the overview it opened from, so page lists it already read aren't asked for again.
+    @State private var loader: MCPanelOverviewLoader
+    @Environment(\.dismiss) private var dismiss
+    @State private var store = MCCollectionStore.shared
+    @State private var reader: MCReaderSheet?
+    @State private var toast: MDToastMessage?
+    @State private var pageCount: Int?
+    @State private var failed = false
+    @State private var attempt = 0
+    @AppStorage("Collection.chapterPanels.columns") private var columns = 3
+
+    init(target: MCChapterPanelsTarget, loader: MCPanelOverviewLoader? = nil) {
+        self.target = target
+        _loader = State(initialValue: loader ?? MCPanelOverviewLoader())
+    }
+
+    private var resolved: (variant: MCChapterVariant, chapter: MCLibraryChapter, title: String)? {
+        guard let slot = store.library.entry(target.entryID)?.slots.first(where: { $0.id == target.slotID }),
+              let variant = slot.preferred, let chapter = store.library.chapter(variant.chapterID) else { return nil }
+        return (variant, chapter, store.library.chapterDisplayTitle(variant))
+    }
+
+    var body: some View {
+        let resolved = resolved
+        ScrollView {
+            if let resolved, let pageCount, pageCount > 0 {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6, alignment: .top), count: columns), spacing: 10) {
+                    ForEach(1...pageCount, id: \.self) { page in
+                        MCChapterPanelCell(page: page, chapter: resolved.chapter, selection: resolved.variant.pageSelection, loader: loader,
+                                           open: { open(page: page) }, bookmark: { bookmark(page: page, image: $0) })
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 12)
+            }
+        }
+        .overlay {
+            if resolved == nil {
+                UnavailableView("Chapter unavailable", systemImage: "square.grid.3x3", description: Text("This chapter is no longer in your library."))
+            } else if failed {
+                MDEmpty(systemImage: "exclamationmark.triangle", title: "Couldn’t load pages",
+                        action: MDStateAction(label: "Try again") { failed = false; attempt += 1 }, tone: .error)
+                    .padding(16)
+            } else if pageCount == nil {
+                MDLoading(label: "Loading pages", shape: .grid, count: 9).padding(16)
+            } else if pageCount == 0 {
+                UnavailableView("No pages", systemImage: "square.grid.3x3", description: Text("This chapter has no images."))
+            }
+        }
+        .background(Color.mdBg)
+        .safeAreaInset(edge: .top, spacing: 0) { topBar(title: resolved?.title ?? "Chapter") }
+        .navigationTitle("Panels")
+        .toolbar(.hidden, for: .navigationBar)
+        .modifier(MCReaderPresentation(sheet: $reader))
+        .mcErrors(store)
+        .mdToast($toast)
+        .midokuAccent()
+        .task(id: attempt) {
+            guard let resolved, pageCount == nil else { return }
+            let count = await loader.pageCount(chapter: resolved.chapter, selection: resolved.variant.pageSelection)
+            guard !Task.isCancelled else { return }
+            if let count { pageCount = count } else { failed = true }
+        }
+    }
+
+    private func topBar(title: String) -> some View {
+        HStack(spacing: 12) {
+            MDIconButton(systemImage: "chevron.left", label: "Back") { dismiss() }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.mdDisplay(19, weight: .bold)).tracking(-0.3).foregroundStyle(Color.mdText).lineLimit(1)
+                Text(pageCount.map { "\($0) page\($0 == 1 ? "" : "s") · tap to read · hold to bookmark" } ?? "Loading pages…")
+                    .font(.mdMono(12, weight: .medium)).foregroundStyle(Color.mdText3).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Menu {
+                Picker("Pages per row", selection: $columns) {
+                    ForEach([2, 3, 4], id: \.self) { Text("\($0) per row").tag($0) }
+                }
+            } label: { MDIconBox(systemImage: "slider.horizontal.3") }
+            .accessibilityLabel("Pages per row")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color.mdBg)
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.mdLine).frame(height: 1) }
+    }
+
+    private func open(page: Int) {
+        do {
+            reader = MCReaderSheet(sequence: try MCReaderSequence(entryID: target.entryID, slotID: target.slotID), startPage: page)
+        } catch { store.error = error.localizedDescription }
+    }
+
+    private func bookmark(page: Int, image: UIImage) {
+        do {
+            try MCPanelBookmarks.addPanel(entryID: target.entryID, slotID: target.slotID, page: page, image: image)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            toast = .done("Page \(page) bookmarked", systemImage: "bookmark.square")
+        } catch { store.error = "This chapter is no longer available in your library." }
+    }
+}
+
+private struct MCChapterPanelCell: View {
+    let page: Int
+    let chapter: MCLibraryChapter
+    let selection: MCChapterPageSelection?
+    let loader: MCPanelOverviewLoader
+    let open: () -> Void
+    let bookmark: (UIImage) -> Void
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Button(action: open) {
+                Color.mdS1
+                    .aspectRatio(3 / 4, contentMode: .fit)
+                    .frame(maxWidth: .infinity)
+                    .overlay {
+                        if let image {
+                            Image(uiImage: image).resizable().scaledToFit()
+                        } else if failed {
+                            Image(systemName: "photo").foregroundStyle(Color.mdText3)
+                        } else {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                    .clipped()
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Page \(page)")
+            .contextMenu {
+                Button("Open at page \(page)", systemImage: "book") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: open)
+                }
+                if let image {
+                    Button("Bookmark panel", systemImage: "bookmark.square") { bookmark(image) }
+                }
+            } preview: {
+                if let image {
+                    MCPanelQuickView(image: image) {
+                        await loader.previewImage(chapter: chapter, selection: selection, page: page)
+                    }
+                } else {
+                    ProgressView().frame(width: 220, height: 300)
+                }
+            }
+            Text("\(page)").font(.mdMono(11, weight: .medium)).foregroundStyle(Color.mdText3)
+        }
+        .task(id: page) {
+            guard image == nil else { return }
+            // Cells flung past don't start requests.
+            do { try await Task.sleep(nanoseconds: 120_000_000) } catch { return }
+            let loaded = await loader.pageImage(chapter: chapter, selection: selection, page: page)
+            guard !Task.isCancelled else { return }
+            if let loaded { image = loaded } else { failed = true }
+        }
     }
 }

@@ -138,7 +138,7 @@ struct MDSquareAction: View {
         .accessibilityValue(spinning ? "In progress" : "")
         if let onHold {
             button
-                .highPriorityGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                .highPriorityGesture(LongPressGesture(minimumDuration: 0.35).onEnded { _ in
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     onHold()
                 })

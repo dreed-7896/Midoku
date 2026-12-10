@@ -198,19 +198,29 @@ enum MCPanelBookmarks {
             preview: image.flatMap(previewData), sourcePage: variant.pageSelection?.sourcePage(for: page) ?? page))
     }
 
-    /// A small portrait preview. Pages taller than 2:3 (webtoon strips) keep their proportions and
-    /// show their middle instead of being squeezed into the frame.
+    /// The tallest preview kept whole: about a phone screen, so the part of a strip that was on
+    /// screen when it was bookmarked fits in full.
+    static let previewMaxAspect: CGFloat = 2.3
+
+    /// A small preview of what was bookmarked. Ordinary pages and on-screen parts of a strip are kept
+    /// whole; a whole webtoon strip (bookmarked from a grid) is framed on its busiest panel instead
+    /// of being squeezed or cut to a sliver of its middle.
     static func previewData(_ image: UIImage) -> Data? {
         guard image.size.width > 0, image.size.height > 0 else { return nil }
-        let width: CGFloat = 200
-        let scaledHeight = width * image.size.height / image.size.width
-        let size = CGSize(width: width, height: max(1, min(width * 1.5, scaledHeight)))
+        var source = image
+        if image.size.height / image.size.width > previewMaxAspect, let cgImage = image.cgImage,
+           let rect = MCPanelSampleProcessor.focusRect(cgImage), let cropped = cgImage.cropping(to: rect) {
+            source = UIImage(cgImage: cropped, scale: image.scale, orientation: image.imageOrientation)
+        }
+        let width: CGFloat = 240
+        let scaledHeight = width * source.size.height / source.size.width
+        let size = CGSize(width: width, height: max(1, min(width * previewMaxAspect, scaledHeight)))
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
         return UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            image.draw(in: CGRect(x: 0, y: (size.height - scaledHeight) / 2, width: width, height: scaledHeight))
-        }.jpegData(compressionQuality: 0.6)
+            source.draw(in: CGRect(x: 0, y: (size.height - scaledHeight) / 2, width: width, height: scaledHeight))
+        }.jpegData(compressionQuality: 0.65)
     }
 
     static func reader(for bookmark: MCPanelBookmark, store: MCCollectionStore? = nil) throws -> MCReaderSheet {
@@ -249,10 +259,44 @@ enum MCPanelBookmarks {
 
 extension ReaderViewController {
     func bookmarkPanelAction(image: UIImage, chapterKey: String, page: Int) -> UIAction {
-        UIAction(title: "Bookmark panel", image: UIImage(systemName: "bookmark")) { [weak self] _ in
+        UIAction(title: "Bookmark panel", image: UIImage(systemName: "bookmark.square")) { [weak self] _ in
             guard let self, page > 0 else { return }
-            addPanelBookmark(image: image, chapterKey: chapterKey, page: page)
+            // The held page's on-screen part, when it is a strip taller than the screen.
+            let surfaces = (reader as? ReaderTranslationReader)?.translationSurfaces() ?? []
+            let shown = surfaces.first { $0.imageView.image === image }.flatMap { visibleBookmarkImage(in: $0.imageView) }
+            addPanelBookmark(image: shown ?? image, chapterKey: chapterKey, page: page)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
+    }
+
+    /// What a bookmark's thumbnail shows: the part of a long strip page that is on screen, or the
+    /// whole page when it is an ordinary page or fits on screen.
+    func visibleBookmarkImage(in imageView: UIImageView) -> UIImage? {
+        guard let image = imageView.image, image.size.width > 0, image.size.height > 0 else { return nil }
+        let bounds = imageView.bounds
+        var imageRect = bounds
+        if imageView.contentMode == .scaleAspectFit {
+            let scale = min(bounds.width / image.size.width, bounds.height / image.size.height)
+            let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+            imageRect = CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2,
+                               width: size.width, height: size.height)
+        }
+        guard imageRect.width > 0, imageRect.height > 0, imageView.window != nil else { return image }
+        let visible = imageRect.intersection(imageView.convert(view.bounds, from: view))
+        let tall = image.size.height / image.size.width > 1.7
+        guard tall, !visible.isNull, visible.width > 1, visible.height > 1,
+              visible.height < imageRect.height * 0.9 else { return image }
+        let scaleX = image.size.width / imageRect.width, scaleY = image.size.height / imageRect.height
+        let crop = CGRect(x: (visible.minX - imageRect.minX) * scaleX, y: (visible.minY - imageRect.minY) * scaleY,
+                          width: visible.width * scaleX, height: visible.height * scaleY)
+        let outputWidth = min(crop.width, 720)
+        let factor = outputWidth / crop.width
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: CGSize(width: outputWidth, height: max(1, crop.height * factor)), format: format).image { _ in
+            image.draw(in: CGRect(x: -crop.minX * factor, y: -crop.minY * factor,
+                                  width: image.size.width * factor, height: image.size.height * factor))
         }
     }
 

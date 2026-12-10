@@ -22,7 +22,7 @@ final class ReaderControlsView: UIVisualEffectView {
         for (button, symbol, label) in [
             (chaptersButton, "list.bullet", "Chapters"),
             (panelsButton, "square.grid.2x2", "View pages"),
-            (bookmarkButton, "bookmark", "Bookmark this page"),
+            (bookmarkButton, "bookmark.square", "Bookmark this page"),
             (autoScrollButton, "play.fill", "Start auto scroll"),
             (translationButton, "character.bubble", "Enable translation"),
             (settingsButton, "textformat.size", "Reader settings")
@@ -64,7 +64,7 @@ final class ReaderControlsView: UIVisualEffectView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func setBookmarked(_ bookmarked: Bool) {
-        bookmarkButton.configuration?.image = UIImage(systemName: bookmarked ? "bookmark.fill" : "bookmark",
+        bookmarkButton.configuration?.image = UIImage(systemName: bookmarked ? "bookmark.square.fill" : "bookmark.square",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))
         bookmarkButton.configuration?.baseForegroundColor = bookmarked ? MDColor.accent : MDColor.text
         bookmarkButton.accessibilityLabel = bookmarked ? "Remove page bookmark" : "Bookmark this page"

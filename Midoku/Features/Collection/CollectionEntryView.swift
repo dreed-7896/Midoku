@@ -89,11 +89,15 @@ struct MCEntryStatusEditor: View {
 struct MCEntryCategoryPresenter: UIViewControllerRepresentable {
     @Binding var entry: MCID?
     var includeStatus = false
+    /// Opened from a context menu, the editor waits for the menu to finish closing. Opened by holding
+    /// a button there is no menu, so it shows straight away.
+    var waitsForMenu = true
 
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.request = entry
         controller.includeStatus = includeStatus
+        controller.waitsForMenu = waitsForMenu
         controller.onDismiss = { entry = nil }
         controller.schedulePresentation()
     }
@@ -101,6 +105,7 @@ struct MCEntryCategoryPresenter: UIViewControllerRepresentable {
     final class Controller: UIViewController {
         var request: MCID?
         var includeStatus = false
+        var waitsForMenu = true
         var onDismiss: () -> Void = {}
         private var scheduled = false
         private weak var editor: EditorController?
@@ -113,7 +118,8 @@ struct MCEntryCategoryPresenter: UIViewControllerRepresentable {
         func schedulePresentation(attempt: Int = 0) {
             guard request != nil, editor == nil, !scheduled, attempt < 20 else { return }
             scheduled = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            let delay: TimeInterval = attempt == 0 && !waitsForMenu ? 0 : (waitsForMenu ? 0.3 : 0.1)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self else { return }
                 scheduled = false
                 guard let request, viewIfLoaded?.window != nil, editor == nil else { return }
@@ -173,6 +179,7 @@ struct MCEntryView: View {
     @State private var reader: MCReaderSheet?
     @State private var showBookmarks = false
     @State private var showPanelOverview = false
+    @State private var panelsTarget: MCChapterPanelsTarget?
     @State private var selectedBookmark: MCPanelBookmark?
     @State private var bookmarkedSlotIDs = MCPanelBookmarks.bookmarkedSlotIDs
     @State private var hasPageBookmarks = false
@@ -355,7 +362,7 @@ struct MCEntryView: View {
         .sheet(isPresented: $showEdit) { MCEntryEditor(entryID: entryID) }
         .mdActionSheet(isPresented: $showOptions, title: entry.map { store.library.title($0) } ?? "Options") { optionRows() }
         .fullScreenCover(isPresented: $showCover) { if let entry { MCFullscreenCoverView(entry: entry) } }
-        .background { MCEntryCategoryPresenter(entry: $categoryEntry, includeStatus: true).frame(width: 0, height: 0) }
+        .background { MCEntryCategoryPresenter(entry: $categoryEntry, includeStatus: true, waitsForMenu: false).frame(width: 0, height: 0) }
         .sheet(item: $webPage) { MCInAppWebView(url: $0.url).ignoresSafeArea() }
         .sheet(isPresented: $showSources) { MCEntrySourcesView(entryID: entryID) }
         .sheet(isPresented: $showRemovedChapters) { MCRemovedChaptersView(entryID: entryID) }
@@ -386,6 +393,7 @@ struct MCEntryView: View {
         }
         .modifier(MCReaderPresentation(sheet: $reader))
         .navigationDestination(isPresented: $showPanelOverview) { MCPanelOverviewView(entryID: entryID) }
+        .navigationDestination(item: $panelsTarget) { MCChapterPanelsView(target: $0) }
         .confirmationDialog("Remove this entry from library?", isPresented: $confirmRemove) {
             if !store.library.descendantIDs(of: entryID).isEmpty {
                 Button("Remove title, keep nested titles in library", role: .destructive) {
@@ -485,9 +493,9 @@ struct MCEntryView: View {
         VStack(alignment: .leading, spacing: 12) {
             MDSectionHead(title: "Chapters", count: "\(store.chapterCount(entryID: entryID))") {
                 if store.isRefreshing { MDSpinner(size: 14) }
-                Button { showPanelOverview = true } label: { MDIconBox(systemImage: "square.grid.3x3", size: 38) }
+                Button { showPanelOverview = true } label: { MDIconBox(systemImage: "rectangle.3.group", size: 38) }
                     .accessibilityLabel("Panel overview")
-                Button { showBookmarks = true } label: { MDIconBox(systemImage: hasPageBookmarks ? "bookmark.fill" : "bookmark", active: hasPageBookmarks, size: 38) }
+                Button { showBookmarks = true } label: { MDIconBox(systemImage: hasPageBookmarks ? "bookmark.square.fill" : "bookmark.square", active: hasPageBookmarks, size: 38) }
                     .accessibilityLabel(hasPageBookmarks ? "Page bookmarks, some saved" : "Page bookmarks")
                 Button { chapterGridOverride.wrappedValue = !grid } label: { MDIconBox(systemImage: grid ? "list.bullet" : "square.grid.2x2", size: 38) }
                     .accessibilityLabel(grid ? "Show chapters as a list" : "Show chapter thumbnails")
@@ -910,7 +918,7 @@ struct MCEntryView: View {
                     UISelectionFeedbackGenerator().selectionChanged()
                 } catch { store.error = error.localizedDescription }
             },
-            MDActionRow(systemImage: "square.grid.3x3", title: "View panels") { open(slot, showPanels: true) }
+            MDActionRow(systemImage: "square.grid.3x3", title: "View panels") { panelsTarget = MCChapterPanelsTarget(entryID: entryID, slotID: slot.id) }
         ]
         if let url = chapterWebURL(slot) {
             rows.append(MDActionRow(systemImage: "globe", title: "View source", detail: url.host) { webPage = MCWebPage(url: url) })

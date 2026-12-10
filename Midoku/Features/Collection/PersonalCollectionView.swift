@@ -788,7 +788,7 @@ struct MCCollectionRootView: View {
             MDActionRow(systemImage: "square.grid.3x3", title: "Chapter grid", detail: onOff(chapterGrid), keepsOpen: true) { chapterGrid.toggle() },
             MDActionRow(systemImage: "shuffle", title: "Shuffle button", detail: onOff(showShuffle), keepsOpen: true) { showShuffle.toggle() },
             MDActionRow(systemImage: "folder", title: "Categories", detail: "Create, rename and order categories") { showCategories = true },
-            MDActionRow(systemImage: "bookmark", title: "Bookmarks", detail: "Pages bookmarked in the reader") { showBookmarks = true },
+            MDActionRow(systemImage: "bookmark.square", title: "Page bookmarks", detail: "Pages bookmarked in the reader") { showBookmarks = true },
             MDActionRow(systemImage: "chart.bar", title: "Reading stats", detail: "Chapters and time read") { showStats = true },
             MDActionRow(systemImage: "square.on.square", title: "Find duplicates", detail: "Titles saved more than once") { showDuplicates = true },
             MDActionRow(systemImage: "arrow.clockwise", title: "Refresh library", detail: store.isRefreshing ? "Refreshing…" : "Check sources for new chapters",

@@ -39,7 +39,7 @@ private struct ReaderPanelGrid: View {
                                 // Leave the sheet once the menu has finished closing.
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { select(index + 1) }
                             }
-                            Button("Bookmark panel", systemImage: "bookmark") { bookmark(index + 1, images.image(index)) }
+                            Button("Bookmark panel", systemImage: "bookmark.square") { bookmark(index + 1, images.image(index)) }
                         } preview: {
                             ReaderPanelPreview(image: images.image(index))
                         }
@@ -1996,7 +1996,8 @@ extension ReaderViewController {
         let key = pages[safe: currentPage - 1]?.key
         let surfaces = (reader as? ReaderTranslationReader)?.translationSurfaces() ?? []
         let surface = surfaces.first { $0.page.key == key } ?? surfaces.first { $0.page.chapterId == chapter.key }
-        addPanelBookmark(image: surface?.imageView.image, chapterKey: chapter.key, page: currentPage)
+        let image = surface.flatMap { visibleBookmarkImage(in: $0.imageView) } ?? surface?.imageView.image
+        addPanelBookmark(image: image, chapterKey: chapter.key, page: currentPage)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
 }

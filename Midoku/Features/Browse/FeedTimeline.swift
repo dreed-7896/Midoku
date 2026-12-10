@@ -204,6 +204,7 @@ struct MCFeedPageView: View {
     /// What counted as seen when the page opened; titles stay marked New for the whole visit.
     @State private var boundary: Date?
 
+    private static let topID = "feed-top"
     private var feed: MCDiscoverFeed? { model.feed(id: feedID) }
     private var isEverywhere: Bool { feedID == MCDiscoverModel.everywhereID }
     private var timeline: MCFeedTimeline { model.timelines[feedID] ?? MCFeedTimeline() }
@@ -215,8 +216,10 @@ struct MCFeedPageView: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                Color.clear.frame(height: 0).id(Self.topID)
                 MDIconButton(systemImage: "chevron.left", label: "Back", action: onBack)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16)
@@ -230,7 +233,6 @@ struct MCFeedPageView: View {
                         }
                         MDIconButton(systemImage: "ellipsis", label: "Feed options") { showOptions = true }
                     }
-                    chips(feed).padding(.top, 16)
                     content(feed)
                 } else if isEverywhere {
                     if model.preparingEverywhere || !sources.hasLoaded {
@@ -252,6 +254,14 @@ struct MCFeedPageView: View {
             .padding(.bottom, 32)
         }
         .background(Color.mdBg)
+        // The extension chips sit along the bottom, above the tab bar, within thumb reach.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let feed, (feed.feedTabs?.count ?? 0) > 1 { chips(feed) }
+        }
+        .onChange(of: tabFilter) { _, _ in
+            withAnimation(.snappy(duration: 0.25)) { proxy.scrollTo(Self.topID, anchor: .top) }
+        }
+        }
         .refreshable { await prepareAndLoad(force: true) }
         // A feed loading for the first time has nothing new yet: its first titles are only recorded.
         .onAppear { if boundary == nil { boundary = timeline.seenAt ?? .now } }
@@ -276,8 +286,9 @@ struct MCFeedPageView: View {
     }
 
     private var kicker: String {
-        let total = timeline.ordered().count
-        let fresh = timeline.ordered().filter { timeline.isNew($0, since: boundary) }.count
+        let ordered = timeline.ordered()
+        let total = ordered.count
+        let fresh = ordered.filter { timeline.isNew($0, since: boundary) }.count
         var parts = ["\(total) title\(total == 1 ? "" : "s")"]
         if fresh > 0 { parts.append("\(fresh) new") }
         if let refreshed = timeline.refreshedAt {
@@ -293,24 +304,43 @@ struct MCFeedPageView: View {
     }
 
     private func chips(_ feed: MCDiscoverFeed) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                let all = timeline.ordered()
-                Button { tabFilter = nil } label: {
-                    MDChip(title: "All", count: all.count, active: tabFilter == nil, large: false)
-                }
-                ForEach(feed.feedTabs ?? [], id: \.id) { tab in
-                    let fresh = timeline.ordered(tab: tab.id).filter { timeline.isNew($0, since: boundary) }.count
-                    Button { tabFilter = tabFilter == tab.id ? nil : tab.id } label: {
-                        MDChip(title: tabTitle(tab, in: feed), count: fresh > 0 ? fresh : nil,
-                               active: tabFilter == tab.id, systemImage: timeline.failures[tab.id] != nil ? "exclamationmark.triangle" : nil, large: false)
-                    }
-                    .accessibilityHint(fresh > 0 ? "\(fresh) new" : "")
-                }
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 16)
+        let ordered = timeline.ordered()
+        // New counts per tab in one pass instead of re-sorting the timeline for every chip.
+        var fresh: [String: Int] = [:]
+        for item in ordered where timeline.isNew(item, since: boundary) {
+            for tab in item.tabs { fresh[tab, default: 0] += 1 }
         }
+        return ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Button { tabFilter = nil } label: {
+                        MDChip(title: "All", count: ordered.count, active: tabFilter == nil, large: true)
+                    }
+                    .id("all")
+                    ForEach(feed.feedTabs ?? [], id: \.id) { tab in
+                        let count = fresh[tab.id] ?? 0
+                        Button {
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            tabFilter = tabFilter == tab.id ? nil : tab.id
+                        } label: {
+                            MDChip(title: tabTitle(tab, in: feed), count: count > 0 ? count : nil,
+                                   active: tabFilter == tab.id, systemImage: timeline.failures[tab.id] != nil ? "exclamationmark.triangle" : nil, large: true)
+                        }
+                        .id(tab.id)
+                        .accessibilityHint(count > 0 ? "\(count) new" : "")
+                    }
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            }
+            .onChange(of: tabFilter) { _, value in
+                withAnimation(.snappy(duration: 0.25)) { proxy.scrollTo(value ?? "all", anchor: .center) }
+            }
+        }
+        .background(.ultraThinMaterial)
+        .background(Color.mdBg.opacity(0.85))
+        .overlay(alignment: .top) { Rectangle().fill(Color.mdLine).frame(height: 1) }
     }
 
     private func sections(_ items: [MCFeedItem]) -> [Section] {

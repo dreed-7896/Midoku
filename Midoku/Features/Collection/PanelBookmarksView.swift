@@ -9,7 +9,6 @@ struct MCPanelBookmarksView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var store = MCCollectionStore.shared
     @State private var bookmarks: [MCPanelBookmark]
-    @State private var query = ""
 
     init(titleKey: String? = nil, select: @escaping (MCPanelBookmark) -> Void) {
         self.titleKey = titleKey
@@ -21,17 +20,6 @@ struct MCPanelBookmarksView: View {
         (titleKey.map(MCPanelBookmarks.forTitle) ?? MCPanelBookmarks.all).filter { !$0.isChapter }
     }
 
-    private var filteredBookmarks: [MCPanelBookmark] {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty else { return bookmarks }
-        return bookmarks.filter { bookmark in
-            bookmark.chapterTitle.localizedCaseInsensitiveContains(term)
-                || (bookmark.title?.localizedCaseInsensitiveContains(term) ?? false)
-                || (bookmark.chapterNumber.map { "Chapter \($0.formatted())".localizedCaseInsensitiveContains(term) } ?? false)
-                || "Page \(bookmark.page)".localizedCaseInsensitiveContains(term)
-        }
-    }
-
     private struct TitleGroup: Identifiable {
         let id: String
         let title: String
@@ -39,7 +27,7 @@ struct MCPanelBookmarksView: View {
     }
 
     private var groups: [TitleGroup] {
-        Dictionary(grouping: filteredBookmarks, by: \.titleKey).map { key, pages in
+        Dictionary(grouping: bookmarks, by: \.titleKey).map { key, pages in
             let title: String
             if let id = UUID(uuidString: key), let entry = store.library.entry(id) {
                 title = store.library.title(entry)
@@ -64,7 +52,8 @@ struct MCPanelBookmarksView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        let groups = groups
+        return NavigationStack {
             List {
                 ForEach(groups) { group in
                     Section {
@@ -91,12 +80,11 @@ struct MCPanelBookmarksView: View {
                 }
             }
             .overlay {
-                if filteredBookmarks.isEmpty {
-                    UnavailableView(query.isEmpty ? "No page bookmarks yet" : "No matching bookmarks",
-                        systemImage: "bookmark", description: Text("Hold a page in the reader or in Panel overview to bookmark it."))
+                if bookmarks.isEmpty {
+                    UnavailableView("No page bookmarks yet",
+                        systemImage: "bookmark.square", description: Text("Hold a page in the reader or in Panel overview to bookmark it."))
                 }
             }
-            .searchable(text: $query, prompt: "Search page bookmarks")
             .mdSheet("Page bookmarks", count: bookmarks.isEmpty ? nil : bookmarks.count, onClose: { dismiss() })
             .onAppear { reload() }
             .onReceive(NotificationCenter.default.publisher(for: MCPanelBookmarks.changed)) { _ in reload() }
@@ -123,8 +111,8 @@ struct MCPanelBookmarksView: View {
     }
 }
 
-/// A bookmarked page's preview filling a portrait frame, cropped to its center so tall pages
-/// keep their proportions.
+/// A bookmarked page's preview in a portrait frame. Ordinary pages fill it; the taller on-screen
+/// part of a strip is shown whole rather than cut down to the frame.
 struct MCBookmarkThumbnail: View {
     let data: Data?
     var width: CGFloat = 60
@@ -136,13 +124,19 @@ struct MCBookmarkThumbnail: View {
             .frame(width: width, height: height)
             .overlay {
                 if let image {
-                    Image(uiImage: image).resizable().scaledToFill()
+                    let tall = image.size.height / max(1, image.size.width) > height / width * 1.08
+                    Image(uiImage: image).resizable()
+                        .aspectRatio(contentMode: tall ? .fit : .fill)
                         .frame(width: width, height: height, alignment: .center)
                 } else {
                     Image(systemName: "photo").foregroundStyle(.secondary)
                 }
             }
             .clipped()
-            .task(id: data) { image = data.flatMap(UIImage.init(data:)) }
+            .task(id: data) {
+                guard let data else { image = nil; return }
+                // Decoded off the main thread so long lists scroll smoothly.
+                image = await Task.detached(priority: .userInitiated) { UIImage(data: data)?.preparingForDisplay() }.value
+            }
     }
 }

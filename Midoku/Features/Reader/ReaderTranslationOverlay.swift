@@ -62,6 +62,10 @@ final class ReaderTranslationImageOverlay: UIView {
     private var showAll = false
     private var fontSize: Double = 14
     private var opacity: Double = 0.94
+    /// The page is queued, having its text read, or being translated.
+    private var working = false
+    private let progressBadge = ReaderTranslationProgressBadge()
+    var locator = ""
     var onSelect: ((Int) -> Void)?
 
     init(imageView: UIImageView, image: UIImage) {
@@ -70,6 +74,8 @@ final class ReaderTranslationImageOverlay: UIView {
         super.init(frame: imageView.bounds)
         backgroundColor = .clear
         autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        progressBadge.isHidden = true
+        addSubview(progressBadge)
         imageView.addSubview(self)
     }
 
@@ -94,12 +100,14 @@ final class ReaderTranslationImageOverlay: UIView {
         return region.rect(in: area.size).offsetBy(dx: area.minX, dy: area.minY)
     }
 
-    func configure(record: ReaderTranslationRecord?, selectedID: Int?, showAll: Bool) {
+    func configure(record: ReaderTranslationRecord?, selectedID: Int?, showAll: Bool, working: Bool = false) {
         let font = UserDefaults.standard.object(forKey: "Translation.overlayFontSize") as? Double ?? 14
         let background = UserDefaults.standard.object(forKey: "Translation.overlayOpacity") as? Double ?? 0.94
         isHidden = imageView?.image !== expectedImage
+        updateProgress(working: working, record: record)
         let changed = self.record !== record || self.selectedID != selectedID || self.showAll != showAll
-            || fontSize != font || opacity != background
+            || fontSize != font || opacity != background || self.working != working
+        self.working = working
         guard changed else { return }
         if self.record?.regions != record?.regions {
             annotations.values.forEach { $0.removeFromSuperview() }
@@ -122,7 +130,7 @@ final class ReaderTranslationImageOverlay: UIView {
             let showsBubble = (showAll || selectedID == region.id) && record?.translations[region.id] != nil
             annotations[region.id]?.configure(number: region.id + 1, translation: record?.translations[region.id],
                                                selected: selectedID == region.id, showAll: showsBubble,
-                                               fontSize: font, opacity: background)
+                                               fontSize: font, opacity: background, pending: working)
         }
         setNeedsLayout()
     }
@@ -138,6 +146,35 @@ final class ReaderTranslationImageOverlay: UIView {
         }
         // The selected bubble stays on top where bubbles overlap.
         if let selectedID, let selected = annotations[selectedID] { bringSubviewToFront(selected) }
+        positionProgressBadge()
+    }
+
+    /// While a page is worked on, a small badge in the visible corner of the page says what is happening.
+    private func updateProgress(working: Bool, record: ReaderTranslationRecord?) {
+        guard working, imageView?.image === expectedImage else {
+            progressBadge.setVisible(false)
+            return
+        }
+        let regions = record?.regions.count ?? 0
+        progressBadge.text = record == nil ? "Reading text…" : regions == 0 ? "No dialogue" : "Translating \(regions)…"
+        progressBadge.setVisible(true)
+        positionProgressBadge()
+    }
+
+    /// Keeps the badge in the top corner of the part of the page that is on screen, so it shows on
+    /// long strip pages too.
+    private func positionProgressBadge() {
+        guard !progressBadge.isHidden else { return }
+        var area = imageRect.intersection(bounds)
+        if let window {
+            let onScreen = convert(window.bounds.inset(by: window.safeAreaInsets), from: window)
+            let visible = area.intersection(onScreen)
+            if !visible.isNull, visible.height > 40 { area = visible }
+        }
+        guard !area.isNull, !area.isEmpty else { return }
+        let size = progressBadge.sizeThatFits(CGSize(width: area.width - 16, height: 28))
+        progressBadge.frame = CGRect(x: area.maxX - size.width - 8, y: area.minY + 8, width: size.width, height: size.height).integral
+        bringSubviewToFront(progressBadge)
     }
 
     func region(at point: CGPoint) -> TranslationRegion? {
@@ -156,5 +193,70 @@ final class ReaderTranslationImageOverlay: UIView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0.01, region(at: point) != nil else { return nil }
         return self
+    }
+}
+
+/// A small capsule with a spinner: "Reading text…", then "Translating 4…".
+final class ReaderTranslationProgressBadge: UIView {
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let label = UILabel()
+
+    var text: String? {
+        get { label.text }
+        set {
+            guard label.text != newValue else { return }
+            label.text = newValue
+            accessibilityLabel = newValue
+            setNeedsLayout()
+        }
+    }
+
+    init() {
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = true
+        accessibilityTraits = .updatesFrequently
+        backgroundColor = UIColor.black.withAlphaComponent(0.72)
+        layer.cornerRadius = 14
+        layer.cornerCurve = .continuous
+        spinner.color = .white
+        spinner.hidesWhenStopped = true
+        spinner.transform = CGAffineTransform(scaleX: 0.75, y: 0.75)
+        label.textColor = .white
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        addSubview(spinner)
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private var wanted = false
+
+    func setVisible(_ visible: Bool) {
+        guard visible != wanted else { return }
+        wanted = visible
+        if visible {
+            spinner.startAnimating()
+            if isHidden { alpha = 0 }
+            isHidden = false
+            UIView.animate(withDuration: 0.2, delay: 0, options: .beginFromCurrentState) { self.alpha = 1 }
+        } else {
+            UIView.animate(withDuration: 0.25, delay: 0, options: .beginFromCurrentState, animations: { self.alpha = 0 }) { _ in
+                guard !self.wanted else { return }
+                self.isHidden = true
+                self.spinner.stopAnimating()
+            }
+        }
+    }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        let text = label.sizeThatFits(CGSize(width: max(0, size.width - 36), height: 28))
+        return CGSize(width: min(size.width, ceil(text.width) + 38), height: 28)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        spinner.center = CGPoint(x: 16, y: bounds.midY)
+        label.frame = CGRect(x: 28, y: 0, width: max(0, bounds.width - 36), height: bounds.height)
     }
 }

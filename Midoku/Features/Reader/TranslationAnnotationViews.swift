@@ -41,21 +41,60 @@ final class TranslationAnnotationView: UIView {
         return true
     }
 
-    func configure(number: Int, translation: String?, selected: Bool, showAll: Bool, fontSize: Double, opacity: Double) {
+    /// Dialogue still being translated shows a gray outline that breathes; translated dialogue turns blue.
+    /// Dialogue left untranslated stays gray without breathing.
+    func configure(number: Int, translation: String?, selected: Bool, showAll: Bool, fontSize: Double, opacity: Double, pending: Bool) {
+        let tint: UIColor = translation == nil ? .systemGray : .systemBlue
         numberLabel.text = String(number)
+        numberLabel.backgroundColor = tint
+        layer.borderColor = tint.cgColor
         translationLabel.text = translation ?? "…"
         translationLabel.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: CGFloat(fontSize)))
         translationLabel.isHidden = !showAll
         showsText = showAll
-        backgroundColor = showAll ? UIColor.white.withAlphaComponent(opacity) : UIColor.systemBlue.withAlphaComponent(selected ? 0.22 : 0.06)
-        layer.borderWidth = selected ? 3 : (showAll ? 1.5 : 1)
+        backgroundColor = showAll ? UIColor.white.withAlphaComponent(opacity) : tint.withAlphaComponent(selected ? 0.22 : (pending ? 0.1 : 0.06))
+        layer.borderWidth = selected ? 3 : (showAll ? 1.5 : (pending ? 1.5 : 1))
         layer.shadowOpacity = showAll ? 0.18 : 0
+        setPulsing(pending && translation == nil)
         accessibilityLabel = "Dialogue \(number), \(translation ?? "Translating")"
         accessibilityHint = "Show the full translation for this text"
         if selected { accessibilityTraits.insert(.selected) } else { accessibilityTraits.remove(.selected) }
     }
 
     private(set) var showsText = false
+    private var pulsing = false
+
+    private func setPulsing(_ on: Bool) {
+        guard on != pulsing else { return }
+        pulsing = on
+        if on {
+            let animation = CABasicAnimation(keyPath: "opacity")
+            animation.fromValue = 1
+            animation.toValue = 0.35
+            animation.duration = 0.8
+            animation.autoreverses = true
+            animation.repeatCount = .infinity
+            animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            layer.add(animation, forKey: "pending")
+        } else {
+            layer.removeAnimation(forKey: "pending")
+            // A short flash marks the moment the dialogue is translated.
+            let flash = CABasicAnimation(keyPath: "borderWidth")
+            flash.fromValue = 3
+            flash.toValue = layer.borderWidth
+            flash.duration = 0.35
+            layer.add(flash, forKey: "done")
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        // Core Animation drops animations when a view leaves the window (cells being reused).
+        if window != nil, pulsing, layer.animation(forKey: "pending") == nil {
+            pulsing = false
+            setPulsing(true)
+        }
+    }
     private static let padding = UIEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
     /// Width a short translation may use on one line before it wraps.
     private static let readableWidth: CGFloat = 150

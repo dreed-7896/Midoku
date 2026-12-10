@@ -62,6 +62,7 @@ struct MangaDetailsHeaderView: View {
     @State private var changingBookmark = false
     @State private var categoryEntry: MCID?
     @State private var showPlacementOptions = false
+    @State private var languageSummary = LanguageSummary()
 
     private var placement: MCSourcePlacement { MCCollectionStore.shared.placement(for: manga) }
 
@@ -182,36 +183,68 @@ struct MangaDetailsHeaderView: View {
         }
     }
 
-    /// The languages the chapters are in, most common first; the extension's languages until chapters load.
-    private var chapterLanguages: [String] {
+    /// The chapters' languages, worked out when the chapter list changes rather than on every render.
+    struct LanguageSummary: Equatable {
+        /// Most common first; what the tile shows.
+        var all: [String] = []
+        /// Languages chapters state themselves, which the chapter filter can match.
+        var stated: [String] = []
+    }
+
+    /// The languages the chapters are in, most common first. Chapters that don't say are read from
+    /// their title ("[English]"); with no chapter saying, the title's own tags and name decide. The
+    /// extension's languages are used only when it has just one.
+    static func languages(chapters: [AidokuRunner.Chapter], manga: AidokuRunner.Manga, source: AidokuRunner.Source?) -> LanguageSummary {
         var counts: [String: (count: Int, first: Int)] = [:]
-        for (index, chapter) in (manga.chapters ?? chapters).enumerated() {
-            guard let code = chapter.language?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty else { continue }
+        var stated = Set<String>()
+        for (index, chapter) in chapters.enumerated() {
+            let code: String?
+            if let value = chapter.language?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !value.isEmpty, value.lowercased() != SourceLanguage.multi {
+                code = value
+                stated.insert(value)
+            } else {
+                code = chapter.title.flatMap(SourceLanguage.code(inTitle:))
+            }
+            guard let code else { continue }
             counts[code, default: (0, index)].count += 1
         }
         if !counts.isEmpty {
-            return counts.sorted { $0.value.count != $1.value.count ? $0.value.count > $1.value.count : $0.value.first < $1.value.first }.map(\.key)
+            let ordered = counts.sorted { $0.value.count != $1.value.count ? $0.value.count > $1.value.count : $0.value.first < $1.value.first }.map(\.key)
+            return LanguageSummary(all: ordered, stated: ordered.filter { stated.contains($0) })
         }
-        let selected = (source?.getSelectedLanguages() ?? []).filter { $0 != SourceLanguage.multi }
-        return selected.isEmpty ? (source?.languages ?? []).filter { $0 != SourceLanguage.multi } : selected
+        if let tagged = (manga.tags ?? []).lazy.compactMap(SourceLanguage.code(named:)).first ?? SourceLanguage.code(inTitle: manga.title) {
+            return LanguageSummary(all: [tagged])
+        }
+        let languages = (source?.languages ?? []).filter { $0 != SourceLanguage.multi }
+        return LanguageSummary(all: languages.count == 1 ? languages : [])
     }
 
-    /// The Language tile: the main language, or the chapter language filter. With several languages,
-    /// tapping steps the chapter list through them and back to all.
+    private var languageKey: String {
+        let all = manga.chapters ?? chapters
+        return "\(manga.key)|\(all.count)|\(all.first?.key ?? "")|\(all.last?.key ?? "")|\(manga.tags?.count ?? 0)|\(source?.key ?? "")"
+    }
+
+    /// The Language tile: the main language, or the chapter language filter. With several languages
+    /// the chapters state, tapping steps the chapter list through them and back to all.
     private var languageFact: MDFact {
-        let languages = chapterLanguages
-        guard let first = languages.first else { return MDFact(label: "Language", value: "—") }
-        guard languages.count > 1 else { return MDFact(label: "Language", value: SourceLanguage.displayName(for: first)) }
+        let languages = languageSummary.all
+        guard let first = languages.first else { return MDFact(label: "Language", value: initialDataLoaded ? "—" : "…") }
+        let filterable = languageSummary.stated
+        guard filterable.count > 1 else {
+            return MDFact(label: "Language", value: SourceLanguage.displayName(for: first),
+                          note: languages.count > 1 ? "mostly" : nil)
+        }
         let cycle = {
-            let index = langFilter.flatMap { languages.firstIndex(of: $0) }
-            langFilter = index.map { $0 + 1 < languages.count ? languages[$0 + 1] : nil } ?? languages[0]
+            let index = langFilter.flatMap { filterable.firstIndex(of: $0) }
+            langFilter = index.map { $0 + 1 < filterable.count ? filterable[$0 + 1] : nil } ?? filterable[0]
         }
         if let langFilter {
             return MDFact(label: "Language", value: SourceLanguage.displayName(for: langFilter), valueColor: .mdAccent,
                           note: "filtered · tap for next", action: cycle)
         }
         return MDFact(label: "Language", value: SourceLanguage.displayName(for: first),
-                      note: "+\(languages.count - 1) more · tap to filter", action: cycle)
+                      note: "+\(filterable.count - 1) more · tap to filter", action: cycle)
     }
 
     /// The Resume button's two lines.
@@ -344,7 +377,7 @@ struct MangaDetailsHeaderView: View {
         .animation(.default, value: descriptionExpanded)
         .foregroundStyle(.primary)
         .textCase(.none)
-        .background { MCEntryCategoryPresenter(entry: $categoryEntry, includeStatus: true).frame(width: 0, height: 0) }
+        .background { MCEntryCategoryPresenter(entry: $categoryEntry, includeStatus: true, waitsForMenu: false).frame(width: 0, height: 0) }
         .onChange(of: manga) { _ in
             animationTrigger.toggle()
         }
@@ -369,6 +402,10 @@ struct MangaDetailsHeaderView: View {
         .task {
             updateReadButtonText()
             hasAvailableTrackers = await TrackerManager.shared.hasAvailableTrackers(mangaId: manga.identifier)
+        }
+        .task(id: languageKey) {
+            let summary = Self.languages(chapters: manga.chapters ?? chapters, manga: manga, source: source)
+            if summary != languageSummary { languageSummary = summary }
         }
         .confirmationDialog(saveTitle, isPresented: $showPlacementOptions, titleVisibility: .visible) {
             switch placement {

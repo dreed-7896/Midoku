@@ -218,6 +218,7 @@ final class ReaderTranslationCoordinator: NSObject, ObservableObject {
             return !keep
         }
         if let selected, !surfaces.contains(where: { $0.1 == selected.key }) { self.selected = nil }
+        let busy = busyLocators
         for (surface, key) in surfaces {
             let overlay: ReaderTranslationImageOverlay
             if let existing = overlays.first(where: { $0.imageView === surface.imageView }) {
@@ -227,10 +228,12 @@ final class ReaderTranslationCoordinator: NSObject, ObservableObject {
                 overlays.append(overlay)
             } else { continue }
             overlay.key = key
+            overlay.locator = locator(for: surface.page)
             overlay.onSelect = { [weak self] id in self?.select(key: key, id: id) }
             surface.imageView.bringSubviewToFront(overlay)
             overlay.configure(record: record(for: key) ?? pendingRecords[key],
-                              selectedID: selected?.key == key ? selected?.id : nil, showAll: showAll)
+                              selectedID: selected?.key == key ? selected?.id : nil, showAll: showAll,
+                              working: isWorking(key: key, locator: overlay.locator, busy: busy))
         }
         // Pages coming into view translate on their own when the setting is on (the default on device).
         if TranslationSettings.autoTranslate { translateMissing(feedback: false) }
@@ -412,11 +415,22 @@ final class ReaderTranslationCoordinator: NSObject, ObservableObject {
     }
 
     private func render() {
+        let busy = busyLocators
         for overlay in overlays {
             overlay.configure(record: record(for: overlay.key) ?? pendingRecords[overlay.key],
-                              selectedID: selected?.key == overlay.key ? selected?.id : nil, showAll: showAll)
+                              selectedID: selected?.key == overlay.key ? selected?.id : nil, showAll: showAll,
+                              working: isWorking(key: overlay.key, locator: overlay.locator, busy: busy))
         }
         updateStatus()
+    }
+
+    /// Pages queued or in the running job.
+    private var busyLocators: Set<String> { Set((activePages + queued).map(\.locator)) }
+
+    /// A page shows its progress while it waits, has its text read, or is being translated.
+    private func isWorking(key: String, locator: String, busy: Set<String>) -> Bool {
+        guard failures[key] == nil, failures[locator] == nil else { return false }
+        return activeKeys.contains(key) || busy.contains(locator)
     }
 
     private func updateStatus() {
