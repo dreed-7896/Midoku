@@ -93,9 +93,9 @@
     {
       "id": "en.novelcrow",
       "name": "NovelCrow",
-      "version": 8,
-      "iconURL": "icons/en.novelcrow-v8.png",
-      "downloadURL": "sources/en.novelcrow-v8.aix",
+      "version": 9,
+      "iconURL": "icons/en.novelcrow-v9.png",
+      "downloadURL": "sources/en.novelcrow-v9.aix",
       "languages": [
         "en"
       ],
