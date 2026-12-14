@@ -170,11 +170,11 @@ impl Source for HentaiNexus {
 			.ok_or_else(|| aidoku::AidokuError::message("Missing title details"))?;
 		let artists = table
 			.select("td.viewcolumn:contains(Artist) + td a")
-			.map(|elements| elements.filter_map(|element| element.text()).collect::<Vec<_>>())
+			.map(|elements| elements.filter_map(|element| element.text()).map(|name| strip_count(&name)).filter(|name| !name.is_empty()).collect::<Vec<_>>())
 			.unwrap_or_default();
 		let authors = table
 			.select("td.viewcolumn:contains(Author) + td a")
-			.map(|elements| elements.filter_map(|element| element.text()).collect::<Vec<_>>())
+			.map(|elements| elements.filter_map(|element| element.text()).map(|name| strip_count(&name)).filter(|name| !name.is_empty()).collect::<Vec<_>>())
 			.unwrap_or_default();
 		let mut creators = authors;
 		for artist in artists {
@@ -186,7 +186,7 @@ impl Source for HentaiNexus {
 		manga.tags = table.select("span.tag a").and_then(|elements| {
 			let tags = elements
 				.filter_map(|element| element.text())
-				.map(|tag| tag.split(" (").next().unwrap_or(&tag).trim().to_owned())
+				.map(|tag| strip_count(&tag))
 				.collect::<Vec<_>>();
 			(!tags.is_empty()).then_some(tags)
 		});
@@ -313,3 +313,17 @@ register_source!(
 	ImageRequestProvider,
 	DeepLinkHandler
 );
+
+// Credit and tag links end in the site's entry count, e.g. "Artist (6)".
+fn strip_count(name: &str) -> String {
+	let name = name.trim();
+	if let Some(open) = name.rfind('(')
+		&& name.ends_with(')')
+	{
+		let inner = &name[open + 1..name.len() - 1];
+		if !inner.is_empty() && inner.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.') {
+			return name[..open].trim_end().to_owned();
+		}
+	}
+	name.to_owned()
+}
