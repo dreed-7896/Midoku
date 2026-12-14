@@ -42,9 +42,9 @@
     {
       "id": "en.hentainexus",
       "name": "HentaiNexus",
-      "version": 4,
-      "iconURL": "icons/en.hentainexus-v4.png",
-      "downloadURL": "sources/en.hentainexus-v4.aix",
+      "version": 5,
+      "iconURL": "icons/en.hentainexus-v5.png",
+      "downloadURL": "sources/en.hentainexus-v5.aix",
       "languages": [
         "en"
       ],
@@ -93,9 +93,9 @@
     {
       "id": "en.novelcrow",
       "name": "NovelCrow",
-      "version": 6,
-      "iconURL": "icons/en.novelcrow-v6.png",
-      "downloadURL": "sources/en.novelcrow-v6.aix",
+      "version": 7,
+      "iconURL": "icons/en.novelcrow-v7.png",
+      "downloadURL": "sources/en.novelcrow-v7.aix",
       "languages": [
         "en"
       ],
