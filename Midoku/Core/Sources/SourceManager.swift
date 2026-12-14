@@ -127,7 +127,7 @@ extension SourceManager {
 
     /// Reloads the lists when they're older than `interval`, so extension updates show up
     /// without relaunching after the app was in the background.
-    func reloadSourceListsIfStale(interval: TimeInterval = 30 * 60) {
+    func reloadSourceListsIfStale(interval: TimeInterval = 10 * 60) {
         guard loadSourceListsTask == nil, let loadedAt = sourceListsLoadedAt,
               Date().timeIntervalSince(loadedAt) > interval else { return }
         startSourceListsReload()
@@ -252,7 +252,10 @@ extension SourceManager {
 
     private func loadSourceList(url: URL) async -> SourceList? {
         let session = URLSession.withTimeoutInterval(15)
-        guard let (data, _) = try? await session.data(from: url) else { return nil }
+        // Skip the HTTP cache (raw.githubusercontent.com allows 5 minutes) so a refresh
+        // shows an extension update as soon as it's published.
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        guard let (data, _) = try? await session.data(for: request) else { return nil }
         let sourceList = try? JSONDecoder().decode(CodableSourceList.self, from: data)
 
         if let sourceList {
