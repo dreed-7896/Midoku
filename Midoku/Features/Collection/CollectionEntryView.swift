@@ -493,9 +493,9 @@ struct MCEntryView: View {
         VStack(alignment: .leading, spacing: 12) {
             MDSectionHead(title: "Chapters", count: "\(store.chapterCount(entryID: entryID))") {
                 if store.isRefreshing { MDSpinner(size: 14) }
-                Button { showPanelOverview = true } label: { MDIconBox(systemImage: "rectangle.3.group", size: 38) }
+                Button { showPanelOverview = true } label: { MDIconBox(systemImage: "photo.stack", size: 38) }
                     .accessibilityLabel("Panel overview")
-                Button { showBookmarks = true } label: { MDIconBox(systemImage: hasPageBookmarks ? "bookmark.square.fill" : "bookmark.square", active: hasPageBookmarks, size: 38) }
+                Button { showBookmarks = true } label: { MDIconBox(systemImage: "bookmark", size: 38) }
                     .accessibilityLabel(hasPageBookmarks ? "Page bookmarks, some saved" : "Page bookmarks")
                 Button { chapterGridOverride.wrappedValue = !grid } label: { MDIconBox(systemImage: grid ? "list.bullet" : "square.grid.2x2", size: 38) }
                     .accessibilityLabel(grid ? "Show chapters as a list" : "Show chapter thumbnails")

@@ -59,4 +59,35 @@ class MangaViewController: UIHostingController<MangaView> {
     required init?(coder aDecoder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
+
+    /// Set when pushed onto a stack that hides its bar (the migration flow draws its own header);
+    /// the entry's back button lives in the bar, so show it here and hide it again on pop.
+    private var restoresHiddenBar = false
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        guard let navigation = navigationController else { return }
+        if isMovingToParent, navigation.isNavigationBarHidden, navigation.viewControllers.count > 1 {
+            restoresHiddenBar = true
+        }
+        if restoresHiddenBar, navigation.isNavigationBarHidden {
+            navigation.setNavigationBarHidden(false, animated: animated)
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if restoresHiddenBar, let navigation = navigationController, navigation.isNavigationBarHidden {
+            navigation.setNavigationBarHidden(false, animated: false)
+        }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if restoresHiddenBar, isMovingFromParent,
+           let navigation = navigationController,
+           !(navigation.topViewController is MangaViewController) {
+            navigation.setNavigationBarHidden(true, animated: animated)
+        }
+    }
 }
