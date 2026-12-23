@@ -155,9 +155,8 @@ struct MCFeedSection: Identifiable {
 }
 
 extension MCFeedTimeline {
-    /// Ordered items grouped by day. Feeds put what turned up after `boundary` first, under New;
-    /// artist shelves go by release day alone.
-    func sections(_ items: [MCFeedItem], newSince boundary: Date? = nil) -> [MCFeedSection] {
+    /// Ordered items grouped by day, with what turned up after `boundary` first, under New.
+    func sections(_ items: [MCFeedItem], newSince boundary: Date?) -> [MCFeedSection] {
         let calendar = Calendar.current
         var result: [MCFeedSection] = []
         func append(_ id: String, _ title: String, _ item: MCFeedItem) {
@@ -170,7 +169,7 @@ extension MCFeedTimeline {
         let weekAgo = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: .now)) ?? .now
         for item in items {
             let date = self.date(of: item)
-            if byRelease != true, isNew(item, since: boundary) {
+            if isNew(item, since: boundary) {
                 append("new", "New", item)
             } else if calendar.isDateInToday(date) {
                 append("today", "Today", item)
@@ -298,7 +297,7 @@ struct MCFeedPageView: View {
                 if let feed {
                     MDPageHeader(kicker: kicker, title: feed.listingName) {
                         if model.loading.contains(feedID) {
-                            MDIconBox(systemImage: "arrow.clockwise").overlay { ZStack { Color.mdS1.padding(1); MDSpinner(size: 14) } }
+                            MDIconBox(systemImage: "arrow.clockwise").overlay { ZStack { Color.mdS1.padding(1); MDLoadingBar(width: 20) } }
                         } else {
                             MDIconButton(systemImage: "arrow.clockwise", label: "Refresh") { Task { await model.load(feed, force: true) } }
                         }
@@ -415,15 +414,21 @@ struct MCFeedPageView: View {
             }
         } else {
             let columns = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: feed.columns)
-            ForEach(timeline.sections(items, newSince: boundary)) { section in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(section.title).font(.mdDisplay(19, weight: .bold)).foregroundStyle(section.id == "new" ? Color.mdAccent : Color.mdText)
-                    Text("\(section.items.count)").font(.mdMono(12, weight: .medium)).foregroundStyle(Color.mdText3)
-                    Spacer(minLength: 0)
+            // Artist updates are one list by release; the other feeds are split by when titles turned up.
+            let sections = feed.isArtists ? [MCFeedSection(id: "all", title: "", items: items)] : timeline.sections(items, newSince: boundary)
+            ForEach(sections) { section in
+                if section.title.isEmpty {
+                    Color.clear.frame(height: 18)
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(section.title).font(.mdDisplay(19, weight: .bold)).foregroundStyle(section.id == "new" ? Color.mdAccent : Color.mdText)
+                        Text("\(section.items.count)").font(.mdMono(12, weight: .medium)).foregroundStyle(Color.mdText3)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 26)
+                    .padding(.bottom, 12)
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 26)
-                .padding(.bottom, 12)
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                     ForEach(section.items, id: \.id) { item in
                         Button { openManga(item.manga) } label: {

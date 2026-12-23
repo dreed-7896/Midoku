@@ -183,6 +183,13 @@ final class MCCollectionStore {
         return profile
     }
 
+    /// Whether a picker's search finds this entry: by title, author, artist or tag, or by the title it is nested in.
+    func matches(_ entry: MCPersonalEntry, search: String) -> Bool {
+        let search = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return search.isEmpty || searchProfile(entry).text.localizedCaseInsensitiveContains(search)
+            || library.parentPath(of: entry)?.localizedCaseInsensitiveContains(search) == true
+    }
+
     /// Built on first use after each saved snapshot; replaces linear scans of stored records.
     private var lookup: MCSnapshotLookup {
         if let lookupCache { return lookupCache }
@@ -549,14 +556,13 @@ final class MCCollectionStore {
         if includingDescendants {
             for id in selectedIDs { ids.formUnion(library.descendantIDs(of: id)) }
         }
-        let removedListings = Set(library.entries.filter { ids.contains($0.id) }.compactMap(\.primaryListingID))
+        // A title merged from several source titles leaves the library with every one of them.
+        let removedListings = library.sourceListingIDs(of: library.entries.filter { ids.contains($0.id) })
         guard perform({ $0.library.removeEntries(ids) }) else { return false }
-        let remainingListings = Set(library.entries.compactMap(\.primaryListingID))
-        let mangaIDs = snapshot.manga.filter { removedListings.contains($0.listingID) && !remainingListings.contains($0.listingID) }.map { $0.manga.identifier }
+        let removedManga = snapshot.manga.filter { removedListings.contains($0.listingID) }
         Task {
-            let stillRemoved = mangaIDs.filter { id in
-                !library.entries.contains { entry in snapshot.manga.first { $0.listingID == entry.primaryListingID }?.manga.identifier == id }
-            }
+            let remainingListings = library.sourceListingIDs(of: library.entries)
+            let stillRemoved = removedManga.filter { !remainingListings.contains($0.listingID) }.map { $0.manga.identifier }
             do {
                 try await CoreDataManager.shared.container.performBackgroundTask { context in
                     for id in stillRemoved {

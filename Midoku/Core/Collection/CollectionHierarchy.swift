@@ -146,11 +146,17 @@ nonisolated extension MCLibraryState {
             links.append(link)
         }
         let exclusions = sourceEntries.reduce(into: Set<UUID>()) { $0.formUnion($1.exclusions) }.subtracting(includedChapters)
+        // Titles that all listed their last chapter first keep doing so as one.
+        let series = roots.filter { flattenedChapters(entryID: $0).count > 1 }.compactMap { entry($0) }
+        let lastFirst = !series.isEmpty && series.allSatisfy {
+            $0.chapterSort == .numberDescending || ($0.descendingDisplay && ($0.chapterSort ?? .custom) == .custom)
+        }
         let lastRead = sourceEntries.compactMap(\.lastReadAt).max()
         try editEntry(id) { entry in
             entry.manualOrder = true
             entry.slots = slots
             entry.contentOrder = slots.map { .chapter($0.id) }
+            entry.descendingDisplay = lastFirst
             entry.links = links
             entry.exclusions = exclusions
             entry.lastReadAt = lastRead
@@ -235,6 +241,14 @@ nonisolated extension MCLibraryState {
         }
         visited.remove(id)
         return visited
+    }
+
+    /// Every source title these entries were made from.
+    func sourceListingIDs(of entries: [MCPersonalEntry]) -> Set<UUID> {
+        entries.reduce(into: Set<UUID>()) { result, entry in
+            if let primary = entry.primaryListingID { result.insert(primary) }
+            result.formUnion(entry.links.map(\.listingID))
+        }
     }
 
     func canMove(_ id: UUID, into parentID: UUID) -> Bool {

@@ -20,8 +20,7 @@ struct MCEntryPlacementView: View {
             case .move(let id): allowed = store.library.canMove(id, into: entry.id) && store.library.entry(id)?.parentEntryID != entry.id
             case .addInside(let parent): allowed = store.library.canMove(entry.id, into: parent) && entry.parentEntryID != parent
             }
-            return allowed && (query.isEmpty || store.library.title(entry).localizedCaseInsensitiveContains(query)
-                || store.library.parentPath(of: entry)?.localizedCaseInsensitiveContains(query) == true)
+            return allowed && store.matches(entry, search: query)
         }.sorted { store.library.title($0).localizedStandardCompare(store.library.title($1)) == .orderedAscending }
     }
 
@@ -39,7 +38,11 @@ struct MCEntryPlacementView: View {
                         }.disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
+                let candidates = candidates
                 Section {
+                    if candidates.isEmpty {
+                        Text(query.isEmpty ? "No other titles in your library." : "No titles match “\(query)”.").foregroundStyle(.secondary)
+                    }
                     ForEach(candidates) { entry in
                         Button {
                             if store.perform({ state in
@@ -63,8 +66,7 @@ struct MCEntryPlacementView: View {
                     Text("Titles keep their chapters, progress and Get new chapters settings when moved.")
                 }
             }
-            .searchable(text: $query, prompt: "Search titles")
-            .mdSheet(navigationTitle, onClose: { dismiss() })
+            .mdSheet(navigationTitle, onClose: { dismiss() }, search: $query, searchPrompt: "Search titles, artists or tags")
             .mcErrors(store)
         }
         .midokuAccent()

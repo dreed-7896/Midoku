@@ -94,12 +94,13 @@ struct MCEntryEditor: View {
                                 Text(store.library.title(entry))
                             }
                         }.onMove { from, to in groupingEntryIDs.move(fromOffsets: from, toOffset: to) }
+                        Button("Reverse order", systemImage: "arrow.up.arrow.down") { groupingEntryIDs.reverse() }
                     } header: {
                         Text("Title order")
                     } footer: {
                         Text(groupingMode == .mergeChapters && chapterNaming == .numberInOrder
-                             ? "Drag to reorder titles. Their chapters become Chapter 1, Chapter 2, and so on in this order, keeping each title’s personal chapter order."
-                             : "Drag to choose the order of titles and their chapters.")
+                             ? "First to read at the top; drag to change it. Their chapters become Chapter 1, Chapter 2, and so on in this order, keeping each title’s personal chapter order."
+                             : "First to read at the top; drag to change it.")
                     }
                 }
                 Section(header: MDSettingsHeader(title: "Details")) {

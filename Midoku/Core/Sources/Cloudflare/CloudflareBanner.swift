@@ -95,7 +95,7 @@ private struct CloudflareBannerView: View {
         HStack(spacing: 12) {
             Group {
                 switch state {
-                    case .checking: MDSpinner(size: 16)
+                    case .checking: MDLoadingBar(width: 22)
                     case .passed: Image(systemName: "checkmark.shield").foregroundStyle(Color.mdMint)
                     case .failed: Image(systemName: "exclamationmark.shield").foregroundStyle(Color.mdAmber)
                 }

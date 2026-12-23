@@ -699,7 +699,7 @@ extension TabBarController {
     }
 
     /// Shows the title on the Library tab's own stack, so it closes with the edge swipe like any pushed page.
-    func openLibraryEntry(_ id: UUID, resume: Bool = false) {
+    private func openLibraryEntry(_ id: UUID, resume: Bool = false) {
         guard let library = collectionViewController, let index = viewControllers?.firstIndex(where: { $0 === library }) else { return }
         if presentedViewController != nil { dismiss(animated: false) }
         if selectedIndex != index { selectTab(at: index) }

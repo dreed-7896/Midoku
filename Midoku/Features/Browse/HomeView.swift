@@ -2,14 +2,13 @@ import AidokuRunner
 import Combine
 import SwiftUI
 
-/// Home: what the followed artists put out, by day, then the newest titles of the extensions picked
-/// for it. Any other shelves sit underneath.
+/// Home: what the followed artists put out in the last week, then the newest titles of the extensions
+/// picked for it. Any other shelves sit underneath.
 struct MCHomeView: View {
     @ObservedObject var model: MCDiscoverModel
     @ObservedObject private var sources = SourceStore.shared
     @State private var collection = MCCollectionStore.shared
     @State private var extensionUpdates = 0
-    @State private var resume: MCResumeItem?
     /// The followed artist the first grid is narrowed to.
     @State private var artist: String?
     /// The extension the second grid is narrowed to.
@@ -25,8 +24,6 @@ struct MCHomeView: View {
     var openArtist: (String) -> Void = { _ in }
     var openUpdates: (UpdatesHistoryView.Page) -> Void = { _ in }
     var openExtensions: () -> Void = {}
-    /// Opens the title being read; `true` goes straight to the page it was left on.
-    var openResume: (MCResumeItem, Bool) -> Void = { _, _ in }
 
     private enum Sheet: String, Identifiable {
         case artists, releases, shelves
@@ -62,12 +59,10 @@ struct MCHomeView: View {
                 guard !Task.isCancelled else { return }
                 MCStartupGate.open()
             }
-            .task { await loadResume() }
             .onAppear { extensionUpdates = AppSettings.browse.updateCount.get() }
             .onReceive(NotificationCenter.default.publisher(for: .init(AppSettings.browse.updateCount.key)).receive(on: RunLoop.main)) { _ in
                 extensionUpdates = AppSettings.browse.updateCount.get()
             }
-            .onReceive(Self.historyChanges) { _ in Task { await loadResume() } }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in model.homeLeft() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
                 model.homeReturned()
@@ -77,11 +72,6 @@ struct MCHomeView: View {
             .midokuAccent()
     }
 
-    /// Reading posts several of these in a row.
-    private static let historyChanges = Publishers.MergeMany(
-        [Notification.Name.historySet, .historyAdded, .historyRemoved, .updateHistory].map { NotificationCenter.default.publisher(for: $0) }
-    ).debounce(for: .milliseconds(500), scheduler: RunLoop.main)
-
     private var page: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -90,7 +80,6 @@ struct MCHomeView: View {
                     welcome
                 } else {
                     if extensionUpdates > 0 { extensionUpdatesBanner }
-                    if let resume { resumeBar(resume) }
                     artistSection
                     releaseSection
                     ForEach(Array(model.otherShelves.enumerated()), id: \.element.id) { index, feed in
@@ -117,10 +106,6 @@ struct MCHomeView: View {
                 case .shelves: MCDiscoverConfiguration(model: model)
             }
         }
-    }
-
-    private func loadResume() async {
-        resume = await MCResumeItem.latest(known: model.items)
     }
 
     // MARK: Header
@@ -176,7 +161,7 @@ struct MCHomeView: View {
         let fresh = feeds.reduce(0) { $0 + (model.newKeys[$1.id]?.count ?? 0) }
         let artists = model.artistFeed?.artistNames?.count ?? 0
         let picked = (model.releaseFeed?.allSourceKeys ?? []).map { sources.source(for: $0)?.name ?? $0 }
-        var rows: [MDActionRow] = [
+        return [
             MDActionRow(systemImage: "person.2", title: "Your artists", detail: artists > 0 ? "\(artists) followed" : "Choose who to follow") { sheet = .artists },
             MDActionRow(systemImage: "puzzlepiece.extension", title: "New releases from", detail: picked.isEmpty ? "Choose extensions" : picked.joined(separator: ", ")) { sheet = .releases },
             MDActionRow(systemImage: "rectangle.stack", title: "Other shelves", detail: "Add a tab or a saved search below") { sheet = .shelves },
@@ -184,94 +169,48 @@ struct MCHomeView: View {
                 for feed in feeds { model.markSeen(feed) }
             }
         ]
-        for count in 2...4 where !feeds.isEmpty {
-            let current = feeds.allSatisfy { $0.columns == count }
-            rows.append(MDActionRow(systemImage: current ? "checkmark" : "square.grid.3x3", title: "\(count) per row",
-                                    detail: current ? "Current layout" : "Layout", keepsOpen: true) {
-                for feed in feeds { model.setColumns(count, for: feed) }
-            })
-        }
-        return rows
-    }
-
-    // MARK: Resume
-
-    private func resumeBar(_ item: MCResumeItem) -> some View {
-        HStack(spacing: 0) {
-            Button { openResume(item, false) } label: {
-                HStack(spacing: 12) {
-                    Group {
-                        if let entry = item.entryID.flatMap({ collection.library.entry($0) }) {
-                            MCEntryCover(entry: entry)
-                        } else {
-                            SourceImageView(source: sources.source(for: item.manga.sourceKey), imageUrl: item.manga.cover ?? "", width: 44, height: 62,
-                                            placeholder: "MidokuCoverPlaceholder", placeholderTitle: item.title)
-                        }
-                    }
-                    .frame(width: 44, height: 62)
-                    .clipped()
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.title).font(.mdSystem(size: 14, weight: .semibold)).foregroundStyle(Color.mdText).lineLimit(1)
-                        Text(item.detail).font(.mdMono(11.5, weight: .medium)).foregroundStyle(Color.mdText2).lineLimit(1)
-                    }
-                    Spacer(minLength: 8)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open \(item.title), \(item.detail)")
-            Button { openResume(item, true) } label: {
-                Image(systemName: "play.fill").font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(Color(uiColor: MDColor.onAccent))
-                    .frame(width: 62, height: 62)
-                    .background(Color.mdText)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(MDPressScale())
-            .accessibilityLabel("Resume \(item.title)")
-        }
-        .background(Color.mdS2)
-        .overlay(alignment: .bottomLeading) {
-            if let fraction = item.fraction {
-                GeometryReader { geometry in
-                    Rectangle().fill(Color.mdAccent)
-                        .frame(width: max(0, geometry.size.width - 62) * fraction, height: 3)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                }
-                .allowsHitTesting(false)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 18)
     }
 
     // MARK: Your artists
 
+    private static let artistRows = 5
+
+    /// Newest first, so the week ends at the first older title.
+    private var artistWeek: [MCFeedItem] {
+        let cutoff = Date.now.addingTimeInterval(-7 * 86_400)
+        return Array(artistItems.prefix { ($0.releasedAt ?? .distantPast) >= cutoff })
+    }
+
     @ViewBuilder private var artistSection: some View {
         if let feed = model.artistFeed {
             let all = artistItems
+            let week = artistWeek
             let timeline = model.timelines[feed.id] ?? MCFeedTimeline()
-            let tiles = artistTiles(all, timeline: timeline)
-            // The artist may have been unfollowed, or their titles may have aged out.
+            let tiles = artistTiles(week, timeline: timeline)
+            // The artist may have been unfollowed, or have nothing left in this week.
             let chosen = tiles.contains { $0.name == artist } ? artist : nil
             sectionHead("Your artists", feed: feed, edit: .artists)
             failures(feed, timeline: timeline)
             if all.isEmpty {
                 placeholder(feed, timeline: timeline, empty: "None of these extensions lists anything by your artists.")
-            } else {
-                if tiles.count > 1 { artistStrip(tiles, followed: feed.artistNames?.count ?? 0, chosen: chosen) }
-                let shown = shownArtistItems(all, columns: feed.columns, chosen: chosen)
-                ForEach(timeline.sections(shown)) { section in
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
-                        Text(section.title).font(.mdSystem(size: 14, weight: .semibold)).foregroundStyle(Color.mdText2)
-                        Text("\(section.items.count)").font(.mdMono(12, weight: .medium)).foregroundStyle(Color.mdText3)
+            } else if week.isEmpty {
+                Group {
+                    if model.loading.contains(feed.id) {
+                        MDLoading(label: "Loading", shape: .grid, count: 6)
+                    } else {
+                        MDEmpty(systemImage: "calendar", title: "Nothing in the last 7 days", detail: Text("Older work by your artists is in the full list."),
+                                action: MDStateAction(label: "See all") { openFeed(feed) })
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 18)
-                    .padding(.bottom, 10)
-                    grid(section.items, feed: feed, timeline: timeline) { model.credits[$0.id]?.first ?? sources.source(for: $0.sourceKey)?.name }
                 }
-                HStack(spacing: 10) {
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+            } else {
+                if tiles.count > 1 { artistStrip(tiles, chosen: chosen) }
+                let matching = chosen.map { name in week.filter { model.credits[$0.id]?.contains(name) == true } } ?? week
+                let shown = Array(matching.prefix(feed.columns * Self.artistRows))
+                grid(shown, feed: feed, timeline: timeline) { model.credits[$0.id]?.first ?? sources.source(for: $0.sourceKey)?.name }
+                    .padding(.top, 14)
+                Group {
                     if let chosen {
                         moreButton("Everything by \(chosen)") { openArtist(chosen) }
                     } else if all.count > shown.count {
@@ -297,7 +236,7 @@ struct MCHomeView: View {
         var id: String { name }
     }
 
-    /// Followed artists with a known title, the one who released last first.
+    /// The artists behind these titles, the one who released last first.
     private func artistTiles(_ items: [MCFeedItem], timeline: MCFeedTimeline) -> [ArtistTile] {
         var order: [String] = []
         var tiles: [String: ArtistTile] = [:]
@@ -314,22 +253,11 @@ struct MCHomeView: View {
         return order.compactMap { tiles[$0] }
     }
 
-    /// Today's and yesterday's releases, filled up with earlier ones when there are few.
-    private func shownArtistItems(_ all: [MCFeedItem], columns: Int, chosen: String?) -> [MCFeedItem] {
-        if let chosen {
-            return Array(all.filter { model.credits[$0.id]?.contains(chosen) == true }.prefix(columns * 4))
-        }
-        let recent = all.prefix { item in
-            item.releasedAt.map { Calendar.current.isDateInToday($0) || Calendar.current.isDateInYesterday($0) } ?? false
-        }
-        return Array(all.prefix(min(max(recent.count, columns * 2), columns * 8)))
-    }
-
-    private func artistStrip(_ tiles: [ArtistTile], followed: Int, chosen: String?) -> some View {
+    private func artistStrip(_ tiles: [ArtistTile], chosen: String?) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(alignment: .top, spacing: 10) {
                 Button { pick(artist: nil) } label: {
-                    stripTile(name: "\(followed) artists", selected: chosen == nil) {
+                    stripTile(name: "\(tiles.count) artists", selected: chosen == nil) {
                         Text("All").font(.mdSystem(size: 16, weight: .bold))
                             .foregroundStyle(chosen == nil ? Color(uiColor: MDColor.onAccent) : Color.mdText)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -442,23 +370,34 @@ struct MCHomeView: View {
 
     // MARK: Shared parts
 
-    /// A section's title, opening its whole timeline, with a way to change what it follows.
+    /// A section's title, opening its whole timeline, with its row size and what it follows.
     private func sectionHead(_ title: String, feed: MCDiscoverFeed, edit: Sheet) -> some View {
         HStack(spacing: 8) {
             Button { openFeed(feed) } label: {
                 HStack(spacing: 7) {
                     Text(title).font(.mdDisplay(23, weight: .bold)).tracking(-0.3).foregroundStyle(Color.mdText).lineLimit(1)
                     Image(systemName: "chevron.right").font(.system(size: 13, weight: .bold)).foregroundStyle(Color.mdText3)
-                    if model.loading.contains(feed.id) { MDSpinner(size: 12).padding(.leading, 3) }
+                    if model.loading.contains(feed.id) { MDLoadingBar(width: 22).padding(.leading, 3) }
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(title), see all")
+            Menu {
+                Picker("Items per row", selection: Binding(get: { feed.columns }, set: { model.setColumns($0, for: feed) })) {
+                    ForEach(2...5, id: \.self) { Text("\($0) per row").tag($0) }
+                }
+            } label: {
+                Image(systemName: "square.grid.3x3").font(.system(size: 15, weight: .medium)).foregroundStyle(Color.mdText2)
+                    .frame(width: 40, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Items per row")
+            .accessibilityValue("\(feed.columns)")
             Button { sheet = edit } label: {
                 Text("Edit").font(.mdSystem(size: 14, weight: .medium)).foregroundStyle(Color.mdText2)
-                    .padding(.leading, 12)
+                    .padding(.leading, 4)
                     .frame(height: 44)
                     .contentShape(Rectangle())
             }

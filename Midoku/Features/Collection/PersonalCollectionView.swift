@@ -512,12 +512,12 @@ struct MCCollectionRootView: View {
             }
             .confirmationDialog("Remove \(selected.count) entries from library?", isPresented: $confirmDelete) {
                 let containsNested = selected.contains { !store.library.descendantIDs(of: $0).isEmpty }
-                Button(containsNested ? "Remove titles, keep nested titles in library" : "Remove entries", role: .destructive) {
-                    if store.removeEntries(selected) { selected.removeAll(); selecting = false }
+                Button(containsNested ? "Remove with everything inside" : "Remove entries", role: .destructive) {
+                    if store.removeEntries(selected, includingDescendants: true) { selected.removeAll(); selecting = false }
                 }
                 if containsNested {
-                    Button("Remove titles and all nested titles", role: .destructive) {
-                        if store.removeEntries(selected, includingDescendants: true) { selected.removeAll(); selecting = false }
+                    Button("Ungroup, keep the titles inside") {
+                        if store.removeEntries(selected) { selected.removeAll(); selecting = false }
                     }
                 }
             } message: { Text("Reading history and downloaded chapters are kept.") }
@@ -570,7 +570,7 @@ struct MCCollectionRootView: View {
             .sheet(isPresented: $showStats) { MCReadingStatsView() }
             .sheet(isPresented: $showDuplicates, onDismiss: {
                 // Present the grouping editor once the finder has closed.
-                if let ids = pendingMerge { pendingMerge = nil; groupingSelection = MCGroupingSelection(entryIDs: ids) }
+                if let ids = pendingMerge { pendingMerge = nil; groupingSelection = MCGroupingSelection(entryIDs: store.readingOrder(ids)) }
             }) {
                 MCDuplicateFinderView { pendingMerge = $0 }
             }
@@ -929,9 +929,7 @@ struct MCCollectionRootView: View {
                     if store.addToReading(selected) { selected.removeAll(); selecting = false }
                 }
                 Button("Group into new title", systemImage: "rectangle.stack.badge.plus") {
-                    let visible = visibleEntries.map(\.id).filter { selected.contains($0) }
-                    let visibleIDs = Set(visible)
-                    groupingSelection = MCGroupingSelection(entryIDs: visible + store.library.entries.map(\.id).filter { selected.contains($0) && !visibleIDs.contains($0) })
+                    groupingSelection = MCGroupingSelection(entryIDs: store.readingOrder(Array(selected)))
                 }.disabled(selected.count < 2)
                 Divider()
                 Button("Remove from Library", systemImage: "trash", role: .destructive) { confirmDelete = true }

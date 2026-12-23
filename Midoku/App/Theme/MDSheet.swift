@@ -91,6 +91,8 @@ private struct MDSheetChrome<Actions: View>: ViewModifier {
     var onClose: (() -> Void)?
     var secondary: MDSheetAction?
     var primary: MDSheetAction?
+    var search: Binding<String>?
+    var searchPrompt = "Search"
     @ViewBuilder var actions: Actions
 
     func body(content: Content) -> some View {
@@ -100,7 +102,15 @@ private struct MDSheetChrome<Actions: View>: ViewModifier {
             .navigationTitle(title)
             .toolbar(.hidden, for: .navigationBar)
             .safeAreaInset(edge: .top, spacing: 0) {
-                MDSheetHeader(title: title, count: count, onClose: onClose) { actions }
+                VStack(spacing: 0) {
+                    MDSheetHeader(title: title, count: count, onClose: onClose) { actions }
+                    if let search {
+                        MDSearchField(text: search, prompt: searchPrompt, autofocus: false)
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 12)
+                            .background(Color.mdS2)
+                    }
+                }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if let primary { MDSheetActions(secondary: secondary, primary: primary) }
@@ -127,9 +137,12 @@ extension View {
         count: Int? = nil,
         onClose: (() -> Void)? = nil,
         secondary: MDSheetAction? = nil,
-        primary: MDSheetAction? = nil
+        primary: MDSheetAction? = nil,
+        search: Binding<String>? = nil,
+        searchPrompt: String = "Search"
     ) -> some View {
-        modifier(MDSheetChrome(title: title, count: count, onClose: onClose, secondary: secondary, primary: primary) { EmptyView() })
+        modifier(MDSheetChrome(title: title, count: count, onClose: onClose, secondary: secondary, primary: primary,
+                               search: search, searchPrompt: searchPrompt) { EmptyView() })
     }
 }
 

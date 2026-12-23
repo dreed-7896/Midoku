@@ -110,7 +110,7 @@ struct MDSquareAction: View {
     let systemImage: String
     let label: String
     var active = false
-    /// Shows a spinner in place of the symbol while the action runs.
+    /// Shows the loading line in place of the symbol while the action runs.
     var spinning = false
     var badge: Int?
     var action: () -> Void = {}
@@ -126,7 +126,7 @@ struct MDSquareAction: View {
                     if spinning {
                         ZStack {
                             Color.mdS1.padding(1)
-                            MDSpinner(size: 18)
+                            MDLoadingBar()
                         }
                         .transition(.opacity)
                     }
@@ -216,7 +216,7 @@ private struct MDToastView: View {
     var body: some View {
         HStack(spacing: 10) {
             if message.tone == .busy {
-                MDSpinner(size: 14)
+                MDLoadingBar(width: 22)
             } else {
                 Image(systemName: message.systemImage).font(.system(size: 14, weight: .semibold)).foregroundStyle(rule)
             }

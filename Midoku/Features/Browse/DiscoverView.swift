@@ -693,16 +693,14 @@ final class DiscoverViewController: UIHostingController<MCHomeView> {
         rootView.openExtensions = { [weak self] in
             self?.navigationController?.pushViewController(BrowseViewController(), animated: true)
         }
-        rootView.openResume = { [weak self] item, resume in self?.open(item, resume: resume) }
         title = "Home"
         navigationItem.largeTitleDisplayMode = .always
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private func openManga(_ manga: AidokuRunner.Manga, chapterKey: String? = nil, action: MangaView.OpenAction? = nil) {
+    private func openManga(_ manga: AidokuRunner.Manga) {
         navigationController?.pushViewController(
-            MangaViewController(source: SourceStore.shared.source(for: manga.sourceKey), manga: manga, parent: self,
-                                chapterKey: chapterKey, openAction: action),
+            MangaViewController(source: SourceStore.shared.source(for: manga.sourceKey), manga: manga, parent: self),
             animated: true
         )
     }
@@ -744,14 +742,6 @@ final class DiscoverViewController: UIHostingController<MCHomeView> {
                 self?.openArtistSearch(feed, sourceKey: key)
             }
         })
-    }
-
-    private func open(_ item: MCResumeItem, resume: Bool) {
-        if let id = item.entryID {
-            (tabBarController as? TabBarController)?.openLibraryEntry(id, resume: resume)
-        } else {
-            openManga(item.manga, chapterKey: resume ? item.chapterKey : nil, action: resume ? .read : nil)
-        }
     }
 }
 
@@ -1441,7 +1431,7 @@ struct MCDiscoverShelf: View {
                             Image(systemName: feed.isFeed ? "square.grid.3x3" : feed.isArtists ? "person.2" : "magnifyingglass").font(.system(size: 14, weight: .bold)).foregroundStyle(Color.mdText3)
                         }
                         Text(feed.listingName).font(.mdDisplay(21, weight: .bold)).tracking(-0.3).foregroundStyle(Color.mdText).lineLimit(1)
-                        if model.loading.contains(feed.id), model.entries[feed.id] != nil { MDSpinner(size: 12) }
+                        if model.loading.contains(feed.id), model.entries[feed.id] != nil { MDLoadingBar(width: 22) }
                         if let count = newCount, count > 0 {
                             Text("\(count) new").font(.mdMono(11, weight: .semibold)).foregroundStyle(Color(uiColor: MDColor.onAccent))
                                 .padding(.horizontal, 6).padding(.vertical, 2).background(Color.mdAccent)

@@ -395,12 +395,13 @@ struct MCEntryView: View {
         .navigationDestination(isPresented: $showPanelOverview) { MCPanelOverviewView(entryID: entryID) }
         .navigationDestination(item: $panelsTarget) { MCChapterPanelsView(target: $0) }
         .confirmationDialog("Remove this entry from library?", isPresented: $confirmRemove) {
-            if !store.library.descendantIDs(of: entryID).isEmpty {
-                Button("Remove title, keep nested titles in library", role: .destructive) {
-                    if store.removeEntries([entryID]) { dismiss() }
-                }
-                Button("Remove title and all nested titles", role: .destructive) {
+            let nested = store.library.descendantIDs(of: entryID).count
+            if nested > 0 {
+                Button("Remove with \(nested) title\(nested == 1 ? "" : "s") inside", role: .destructive) {
                     if store.removeEntries([entryID], includingDescendants: true) { dismiss() }
+                }
+                Button("Ungroup, keep the titles inside") {
+                    if store.removeEntries([entryID]) { dismiss() }
                 }
             } else {
                 Button("Remove entry", role: .destructive) { if store.removeEntries([entryID]) { dismiss() } }
@@ -492,7 +493,7 @@ struct MCEntryView: View {
     private var chapterActions: some View {
         VStack(alignment: .leading, spacing: 12) {
             MDSectionHead(title: "Chapters", count: "\(store.chapterCount(entryID: entryID))") {
-                if store.isRefreshing { MDSpinner(size: 14) }
+                if store.isRefreshing { MDLoadingBar(width: 22) }
                 Button { showPanelOverview = true } label: { MDIconBox(systemImage: "photo.stack", size: 38) }
                     .accessibilityLabel("Panel overview")
                 Button { showBookmarks = true } label: { MDIconBox(systemImage: "bookmark", size: 38) }
@@ -1055,7 +1056,7 @@ struct MCEntryView: View {
             case .finished:
                 MDFlag(systemImage: "arrow.down.circle.fill").accessibilityLabel("Downloaded")
             case .queued, .downloading:
-                MDSpinner(size: 12).frame(width: 22, height: 22).accessibilityLabel("Downloading")
+                MDLoadingBar(width: 18).frame(width: 22, height: 22).accessibilityLabel("Downloading")
             case .failed:
                 MDFlag(systemImage: "exclamationmark.triangle.fill", accent: true).accessibilityLabel("Download failed")
             default:
@@ -1178,7 +1179,14 @@ struct MCChapterOrderView: View {
                     }
                 }
             }.environment(\.editMode, .constant(.active))
-                .mdSheet("Chapters and titles", onClose: { dismiss() })
+                .mdSheet("Chapters and titles", onClose: { dismiss() }) {
+                    Button("Reverse") {
+                        guard let entry = store.library.entry(entryID) else { return }
+                        let order = Array(store.library.contents(of: entry).reversed())
+                        store.perform { try $0.library.reorderContents(entryID: entryID, order: order) }
+                    }
+                    .buttonStyle(MDGhostButtonStyle())
+                }
                 .mcErrors(store)
         }
     }

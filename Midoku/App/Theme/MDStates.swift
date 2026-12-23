@@ -88,7 +88,7 @@ struct MDEmpty: View {
             .multilineTextAlignment(.leading)
             if let action {
                 if action.busy {
-                    MDSpinner().frame(width: 36, height: 36)
+                    MDLoadingBar().frame(width: 36, height: 36)
                 } else {
                     Button(action.label, action: action.action).buttonStyle(MDGhostButtonStyle())
                 }
@@ -122,42 +122,30 @@ struct MDEmptyPage: View {
     }
 }
 
-/// `.spinner`: 12pt square ring with an accent arc.
-struct MDSpinner: View {
-    var size: CGFloat = 12
-    @State private var spinning = false
-
-    var body: some View {
-        ZStack {
-            Rectangle().strokeBorder(Color.mdS3, lineWidth: 2)
-            Rectangle()
-                .trim(from: 0, to: 0.25)
-                .stroke(Color.mdAccent, lineWidth: 2)
-                .padding(1)
-        }
-        .frame(width: size, height: size)
-        .rotationEffect(.degrees(spinning ? 360 : 0))
-        .animation(.linear(duration: 0.8).repeatForever(autoreverses: false), value: spinning)
-        .onAppear { spinning = true }
-        .accessibilityHidden(true)
-    }
-}
-
-/// `.loading__bar`: 28×3 track with an accent segment sliding back and forth.
+/// `.loading__bar`: a thin track with an accent line running across it from left to right.
+/// The app's one busy mark; `width` fits it beside a title or inside a button.
 struct MDLoadingBar: View {
-    @State private var slid = false
+    var width: CGFloat = 28
+
+    private static let period: TimeInterval = 1.1
 
     var body: some View {
-        ZStack(alignment: .leading) {
+        // Driven by the clock instead of a repeating animation, which also drags the bar around
+        // when the layout under it changes.
+        TimelineView(.animation(minimumInterval: 1.0 / 60)) { context in
+            let elapsed = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.period) / Self.period
+            let eased = CGFloat(elapsed * elapsed * (3 - 2 * elapsed))
+            let line = width * 0.4
             Rectangle().fill(Color.mdS3)
-            Rectangle().fill(Color.mdAccent)
-                .frame(width: 28 * 0.4)
-                .offset(x: slid ? 28 * 0.4 * 1.5 : 0)
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(Color.mdAccent)
+                        .frame(width: line)
+                        .offset(x: (width + line) * eased - line)
+                }
         }
-        .frame(width: 28, height: 3)
+        .frame(width: width, height: 3)
         .clipped()
-        .animation(.easeInOut(duration: 1).repeatForever(autoreverses: true), value: slid)
-        .onAppear { slid = true }
+        .accessibilityHidden(true)
     }
 }
 
@@ -240,7 +228,7 @@ struct MDLoadingPage: View {
     }
 }
 
-/// `<Banner>`: slim line with a 3pt left rule; busy shows the spinner.
+/// `<Banner>`: slim line with a 3pt left rule; busy shows the loading line.
 struct MDBanner<Content: View>: View {
     enum Tone { case neutral, busy, done, error }
 
@@ -260,7 +248,7 @@ struct MDBanner<Content: View>: View {
     var body: some View {
         HStack(spacing: 8) {
             if tone == .busy {
-                MDSpinner()
+                MDLoadingBar(width: 22)
             } else {
                 Image(systemName: mdLineSymbol(systemImage)).font(.system(size: 13, weight: .medium))
             }

@@ -232,7 +232,7 @@ struct MCReleasesEditor: View {
                         }
                     }
                     Spacer(minLength: 0)
-                    if loading.contains(key) { MDSpinner(size: 14) }
+                    if loading.contains(key) { MDLoadingBar(width: 22) }
                     MDCheckBox(state: on ? .on : .off)
                 }
                 .padding(.horizontal, 12)

@@ -15,7 +15,7 @@ struct MCAddChapterToEntryView: View {
 
     private var entries: [MCPersonalEntry] {
         store.library.entries
-            .filter { $0.id != excludingEntryID && (query.isEmpty || store.library.title($0).localizedCaseInsensitiveContains(query)) }
+            .filter { $0.id != excludingEntryID && store.matches($0, search: query) }
             .sorted { store.library.title($0).localizedStandardCompare(store.library.title($1)) == .orderedAscending }
     }
 
@@ -61,8 +61,7 @@ struct MCAddChapterToEntryView: View {
                     }
                 }
             }
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search library")
-            .mdSheet("Add to entry", onClose: { dismiss() })
+            .mdSheet("Add to entry", onClose: { dismiss() }, search: $query, searchPrompt: "Search titles, artists or tags")
             .safeAreaInset(edge: .bottom) {
                 Button("Add chapter", systemImage: "plus") { add() }
                     .font(.mdHeadline)
