@@ -1,0 +1,15 @@
+{
+  "sourceName": "Internet Archive Cartoons",
+  "iconUrl": "https://archive.org/images/glogo.jpg",
+  "author": { "name": "Midoku", "icon": "https://archive.org/images/glogo.jpg" },
+  "version": "1.0.0",
+  "language": "English",
+  "streamType": "MP4",
+  "quality": "480p",
+  "type": "anime",
+  "baseUrl": "https://archive.org/",
+  "searchBaseUrl": "https://archive.org/search?query=%s",
+  "scriptUrl": "module.js",
+  "asyncJS": true,
+  "softsub": true
+}
