@@ -164,13 +164,32 @@ enum MCFeedShelfQuery {
         return cache
     }()
 
-    private static func makeTitleKey(_ title: String) -> String {
-        var stripped = title.replacing(#/\[[^\]]*\]|\{[^}]*\}|【[^】]*】|［[^］]*］/#, with: " ")
-        stripped = stripped.replacing(#/\([^)]*\)|（[^）]*）/#) { match in
+    /// The title as small cards show it: without the artist, circle, event and language tags, which
+    /// would fill both lines on their own.
+    static func plainTitle(_ title: String) -> String {
+        if let known = plainTitles.object(forKey: title as NSString) { return known as String }
+        let words = withoutTags(title).split(whereSeparator: \.isWhitespace)
+        let plain = words.isEmpty ? title : words.joined(separator: " ")
+        plainTitles.setObject(plain as NSString, forKey: title as NSString)
+        return plain
+    }
+
+    private static let plainTitles: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 4000
+        return cache
+    }()
+
+    private static func withoutTags(_ title: String) -> String {
+        let stripped = title.replacing(#/\[[^\]]*\]|\{[^}]*\}|【[^】]*】|［[^］]*］/#, with: " ")
+        return stripped.replacing(#/\([^)]*\)|（[^）]*）/#) { match in
             let inner = String(match.output)
             return inner.wholeMatch(of: #/(?i)[(（]\s*(part|vol\.?|volume|ch\.?|chapter|season|book|\#)?\s*\d+\s*[)）]/#) != nil ? inner : " "
         }
-        let core = normalized(stripped)
+    }
+
+    private static func makeTitleKey(_ title: String) -> String {
+        let core = normalized(withoutTags(title))
         return core.isEmpty ? normalized(title) : core
     }
 
@@ -263,99 +282,64 @@ final class MCDiscoverModel: ObservableObject {
     /// When each shelf without a timeline last loaded.
     private var loadedAt: [UUID: Date] = [:]
 
-    // MARK: Latest from every extension
+    // MARK: Home
 
-    /// The built-in feed following the Latest tab of every enabled extension. It isn't a Home shelf;
-    /// Home opens it from its header.
-    static let everywhereID = UUID(uuidString: "4D444B00-4C41-4E45-A000-000000000001")!
-    private static let everywhereTabsKey = "Midoku.everywhereTabs.v1"
-    private static let everywhereColumnsKey = "Midoku.everywhereColumns"
-    @Published private(set) var everywhere: MCDiscoverFeed?
-    /// Extensions skipped because they have no Latest-like tab, by name.
-    @Published private(set) var everywhereSkipped: [String] = []
-    @Published private(set) var preparingEverywhere = false
+    /// Each timeline's titles, newest first, kept up to date with it.
+    @Published private(set) var items: [UUID: [MCFeedItem]] = [:]
+    /// The followed artists behind each title of the artist feed, by `MCFeedItem.id`.
+    @Published private(set) var credits: [String: [String]] = [:]
 
-    /// A shelf by id, the built-in feed included.
-    func feed(id: UUID) -> MCDiscoverFeed? {
-        id == Self.everywhereID ? everywhere : feeds.first { $0.id == id }
+    /// Home's artist updates: the first artist shelf.
+    var artistFeed: MCDiscoverFeed? { feeds.first { $0.isArtists } }
+    /// Home's new releases: the first shelf merging extension tabs.
+    var releaseFeed: MCDiscoverFeed? { feeds.first { $0.isFeed } }
+    /// Shelves shown under those two.
+    var otherShelves: [MCDiscoverFeed] {
+        let main = [artistFeed?.id, releaseFeed?.id]
+        return feeds.filter { !main.contains($0.id) }
     }
 
-    /// Titles in the built-in feed that turned up since it was last opened (kept up to date with its timeline).
-    var everywhereNewCount: Int { newKeys[Self.everywhereID]?.count ?? 0 }
+    func feed(id: UUID) -> MCDiscoverFeed? { feeds.first { $0.id == id } }
 
-    /// Finds each enabled extension's Latest tab (remembered between launches; `force` looks again)
-    /// and builds the built-in feed from them.
-    @discardableResult
-    func prepareEverywhere(force: Bool = false) async -> MCDiscoverFeed? {
-        guard SourceStore.shared.hasLoaded, !preparingEverywhere else { return everywhere }
-        preparingEverywhere = true
-        defer { preparingEverywhere = false }
-        let sources = SourceStore.shared.sourcesByKey.values
-            .filter { !SourceStore.shared.isDisabled(sourceKey: $0.key) && $0.key != LocalSourceRunner.sourceKey }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        // sourceKey → [listing id, listing name], or [] when the extension has no Latest tab.
-        var known = force ? [:] : (UserDefaults.standard.dictionary(forKey: Self.everywhereTabsKey) as? [String: [String]] ?? [:])
-        let missing = sources.filter { known[$0.key] == nil }
-        if !missing.isEmpty {
-            await withTaskGroup(of: (String, [String]?).self) { group in
-                for source in missing {
-                    group.addTask {
-                        guard let listings = try? await MCSourceCallLimiter.shared.run({ try await source.getListings() }) else {
-                            return (source.key, nil)
-                        }
-                        return (source.key, MCFeedShelfQuery.latestListing(listings).map { [$0.id, $0.name] } ?? [])
-                    }
-                }
-                for await (key, tab) in group {
-                    // A failed lookup is tried again next time instead of being remembered as missing.
-                    if let tab { known[key] = tab }
-                }
-            }
-            UserDefaults.standard.set(known, forKey: Self.everywhereTabsKey)
-        }
-        var tabs: [MCFeedTab] = []
-        var skipped: [String] = []
-        for source in sources {
-            if let tab = known[source.key], tab.count == 2 {
-                tabs.append(MCFeedTab(sourceKey: source.key, listingID: tab[0], listingName: tab[1]))
-            } else if known[source.key] != nil {
-                skipped.append(source.name)
-            }
-        }
-        everywhereSkipped = skipped
-        guard let first = tabs.first else {
-            everywhere = nil
-            return nil
-        }
-        let columns = UserDefaults.standard.integer(forKey: Self.everywhereColumnsKey)
-        var feed = MCDiscoverFeed(sourceKey: first.sourceKey, sourceName: "Every extension", listingID: "",
-                                  listingName: "Latest everywhere", feedTabs: tabs, feedColumns: columns == 0 ? 3 : columns)
-        feed.id = Self.everywhereID
-        if let old = everywhere, old.feedTabs != tabs, var timeline = timelines[feed.id] {
-            timeline.keep(tabs: Set(tabs.map(\.id)))
-            timelines[feed.id] = timeline
-        }
-        everywhere = feed
-        return feed
+    /// Adds one of Home's two feeds, or replaces it after editing.
+    func saveHomeFeed(_ feed: MCDiscoverFeed) {
+        if feeds.contains(where: { $0.id == feed.id }) { update(feed) } else { append(feed) }
     }
 
-    /// Adds the built-in feed to Home as an ordinary Feed shelf the user can edit.
-    func saveEverywhereAsShelf() {
-        guard let everywhere else { return }
-        var shelf = everywhere
-        shelf.id = UUID()
-        shelf.listingName = "Latest"
-        append(shelf)
+    /// Loads both of Home's feeds side by side; a feed that is still fresh is left alone.
+    func loadHome() async {
+        let main = [artistFeed, releaseFeed].compactMap { $0 }
+        await withTaskGroup(of: Void.self) { group in
+            for feed in main { group.addTask { await self.load(feed) } }
+        }
+    }
+
+    private static let leftKey = "Midoku.homeLeftAt"
+
+    /// The app is going away: what Home shows now counts as seen once it stays away for a while.
+    func homeLeft() {
+        // A refresh that is still running may add titles nobody has looked at.
+        guard loading.isEmpty else { return }
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.leftKey)
+    }
+
+    /// Clears the New marks of the last visit, unless the app was only away for a moment.
+    func homeReturned(after gap: TimeInterval = 10 * 60) {
+        let left = UserDefaults.standard.double(forKey: Self.leftKey)
+        guard left > 0, Date().timeIntervalSince1970 - left >= gap else { return }
+        UserDefaults.standard.removeObject(forKey: Self.leftKey)
+        for feed in [artistFeed, releaseFeed].compactMap({ $0 }) { markSeen(feed, at: Date(timeIntervalSince1970: left)) }
     }
 
     private var restoreObserver: NSObjectProtocol?
 
     init() {
         loadSaved()
+        homeReturned()
         restoreObserver = NotificationCenter.default.addObserver(forName: .midokuAppStateRestored, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.entries = [:]; self.errors = [:]; self.newKeys = [:]; self.timelines = [:]
+                self.entries = [:]; self.errors = [:]; self.newKeys = [:]; self.timelines = [:]; self.items = [:]; self.credits = [:]
                 self.loadSaved()
                 Task { await self.reload() }
             }
@@ -370,10 +354,7 @@ final class MCDiscoverModel: ObservableObject {
         seen = UserDefaults.standard.dictionary(forKey: Self.seenKey) as? [String: [String]] ?? [:]
         // Artist shelves used to record first-seen dates here; their timelines do now.
         UserDefaults.standard.removeObject(forKey: "Midoku.artistFirstSeen.v1")
-        if let timeline = MCFeedTimelineStore.load(Self.everywhereID) {
-            timelines[Self.everywhereID] = timeline
-            newKeys[Self.everywhereID] = Set(timeline.ordered().filter { timeline.isNew($0) }.map(\.id))
-        }
+        Self.removeRetiredData()
         // Feeds show what they had last time straight away, then refresh.
         for feed in feeds where feed.hasTimeline {
             if let timeline = MCFeedTimelineStore.load(feed.id) {
@@ -383,18 +364,31 @@ final class MCDiscoverModel: ObservableObject {
         }
     }
 
+    /// Clears what the removed video side and the removed "Latest everywhere" feed left behind.
+    private static func removeRetiredData() {
+        for key in ["Midoku.videoModules.v1", "Midoku.videoLibrary.v1", "Midoku.homeSide", "Midoku.everywhereTabs.v1", "Midoku.everywhereColumns"] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        for path in ["VideoModules", "FeedTimelines/4D444B00-4C41-4E45-A000-000000000001.json"] {
+            try? FileManager.default.removeItem(at: support.appendingPathComponent(path))
+        }
+    }
+
     /// Shows a feed's timeline: newest first, with the titles surfaced since it was last opened marked new.
     private func applyTimeline(_ feed: MCDiscoverFeed) {
         guard let timeline = timelines[feed.id] else { return }
         let ordered = timeline.ordered()
+        items[feed.id] = ordered
+        if feed.id == artistFeed?.id { credits = MCArtistCredits.match(ordered, in: timeline, to: feed.artistNames ?? []) }
         entries[feed.id] = ordered.map(\.manga)
         newKeys[feed.id] = Set(ordered.filter { timeline.isNew($0) }.map(\.id))
     }
 
-    /// Clears a feed's New marks; called when its page closes.
-    func markSeen(_ feed: MCDiscoverFeed) {
+    /// Clears the New marks of titles that had turned up by `date`.
+    func markSeen(_ feed: MCDiscoverFeed, at date: Date = Date()) {
         guard var timeline = timelines[feed.id] else { return }
-        timeline.seenAt = Date()
+        timeline.seenAt = max(timeline.seenAt ?? .distantPast, date)
         timelines[feed.id] = timeline
         MCFeedTimelineStore.save(timeline, for: feed.id)
         applyTimeline(feed)
@@ -425,17 +419,30 @@ final class MCDiscoverModel: ObservableObject {
                 applyTimeline(feed)
             }
             errors[feed.id] = nil
-            Task { await load(feed, force: true) }
+            reloadEdited(feed)
+            return
+        }
+        if let before = old.artistNames, let after = feed.artistNames, before != after || old.sourceKeys != feed.sourceKeys,
+           Set(before.map { $0.lowercased() }).isSubset(of: Set(after.map { $0.lowercased() })), var timeline = timelines[feed.id] {
+            // Nobody was unfollowed, so what is shown stays. Searches start over: an added artist's
+            // earlier work was already out and isn't new.
+            timeline.keep(tabs: Set(feed.timelineTabs.map(\.id)))
+            timeline.snapshots = [:]
+            timelines[feed.id] = timeline
+            MCFeedTimelineStore.save(timeline, for: feed.id)
+            applyTimeline(feed)
+            errors[feed.id] = nil
+            reloadEdited(feed)
             return
         }
         if old.sourceKey != feed.sourceKey || old.listingID != feed.listingID || old.query != feed.query
             || old.artistNames != feed.artistNames || old.sourceKeys != feed.sourceKeys || old.feedTabs != feed.feedTabs
             || (try? JSONEncoder().encode(old.filters)) != (try? JSONEncoder().encode(feed.filters)) {
-            entries[feed.id] = nil; errors[feed.id] = nil; newKeys[feed.id] = nil; timelines[feed.id] = nil
+            entries[feed.id] = nil; errors[feed.id] = nil; newKeys[feed.id] = nil; timelines[feed.id] = nil; items[feed.id] = nil
             MCFeedTimelineStore.remove(feed.id)
             seen[feed.id.uuidString] = nil
             UserDefaults.standard.set(seen, forKey: Self.seenKey)
-            Task { await load(feed, force: true) }
+            reloadEdited(feed)
         }
     }
     func addSearch(source: AidokuRunner.Source, query: String, filters: [FilterValue], name: String) {
@@ -469,7 +476,7 @@ final class MCDiscoverModel: ObservableObject {
         return fresh
     }
     func layout(of feed: MCDiscoverFeed) -> MCShelfLayout {
-        feed.layout ?? (feeds.first?.id == feed.id ? .hero : .rail)
+        feed.layout ?? .rail
     }
     func setLayout(_ layout: MCShelfLayout, for feed: MCDiscoverFeed) {
         guard let index = feeds.firstIndex(where: { $0.id == feed.id }) else { return }
@@ -477,11 +484,6 @@ final class MCDiscoverModel: ObservableObject {
         save()
     }
     func setColumns(_ columns: Int, for feed: MCDiscoverFeed) {
-        if feed.id == Self.everywhereID {
-            UserDefaults.standard.set(columns, forKey: Self.everywhereColumnsKey)
-            everywhere?.feedColumns = columns
-            return
-        }
         guard let index = feeds.firstIndex(where: { $0.id == feed.id }) else { return }
         feeds[index].feedColumns = columns
         save()
@@ -494,7 +496,23 @@ final class MCDiscoverModel: ObservableObject {
     /// Loads a shelf when it has nothing or what it has is old. The work belongs to the model, not to
     /// the view asking for it: a shelf scrolled away mid-load still gets its results.
     func load(_ feed: MCDiscoverFeed, force: Bool = false) async {
-        await Task { await self.loadNow(feed, force: force) }.value
+        await Task {
+            await self.loadNow(feed, force: force)
+            guard !self.loading.contains(feed.id), self.editedWhileLoading.remove(feed.id) != nil,
+                  let edited = self.feed(id: feed.id) else { return }
+            await self.loadNow(edited, force: true)
+        }.value
+    }
+
+    /// Shelves edited during a refresh, which load again once it ends.
+    private var editedWhileLoading = Set<UUID>()
+
+    private func reloadEdited(_ feed: MCDiscoverFeed) {
+        if loading.contains(feed.id) {
+            editedWhileLoading.insert(feed.id)
+        } else {
+            Task { await load(feed, force: true) }
+        }
     }
 
     /// Refreshes every shelf whose content is old, e.g. when the app comes back.
@@ -531,7 +549,8 @@ final class MCDiscoverModel: ObservableObject {
             // Each extension's tabs join the timeline as they arrive. Whatever loaded is kept even if
             // Home stops waiting (the shelf scrolled away).
             _ = await MCFeedShelfQuery.loadTabs(available) { [weak self] part in
-                guard let self else { return }
+                // The shelf may have been edited or removed meanwhile.
+                guard let self, self.feed(id: feed.id)?.feedTabs == tabs else { return }
                 var timeline = self.timelines[feed.id] ?? MCFeedTimeline()
                 var loaded: [(tab: String, entries: [AidokuRunner.Manga])] = []
                 for (tab, result) in part {
@@ -549,6 +568,7 @@ final class MCDiscoverModel: ObservableObject {
                 self.timelines[feed.id] = timeline
                 self.applyTimeline(feed)
             }
+            guard self.feed(id: feed.id)?.feedTabs == tabs else { return }
             let timeline = timelines[feed.id] ?? MCFeedTimeline()
             // Merging stamps the refresh's start time; without it nothing loaded.
             if timeline.refreshedAt != started, !timeline.failures.isEmpty { errors[feed.id] = timeline.failures.values.first }
@@ -635,15 +655,19 @@ final class MCDiscoverModel: ObservableObject {
 
     func remove(_ feed: MCDiscoverFeed) {
         feeds.removeAll { $0.id == feed.id }
-        entries[feed.id] = nil; errors[feed.id] = nil; newKeys[feed.id] = nil; timelines[feed.id] = nil
+        entries[feed.id] = nil; errors[feed.id] = nil; newKeys[feed.id] = nil; timelines[feed.id] = nil; items[feed.id] = nil
         MCFeedTimelineStore.remove(feed.id)
         seen[feed.id.uuidString] = nil
         UserDefaults.standard.set(seen, forKey: Self.seenKey)
         save()
     }
     func move(_ feed: MCDiscoverFeed, by offset: Int) {
-        guard let index = feeds.firstIndex(where: { $0.id == feed.id }), feeds.indices.contains(index + offset) else { return }
-        feeds.swapAt(index, index + offset)
+        // Home's two feeds have fixed places; only the other shelves change order.
+        let others = otherShelves
+        guard let place = others.firstIndex(where: { $0.id == feed.id }), others.indices.contains(place + offset),
+              let index = feeds.firstIndex(where: { $0.id == feed.id }),
+              let target = feeds.firstIndex(where: { $0.id == others[place + offset].id }) else { return }
+        feeds.swapAt(index, target)
         save()
     }
     func reload() async {
@@ -652,70 +676,51 @@ final class MCDiscoverModel: ObservableObject {
     }
 }
 
-final class DiscoverViewController: UIHostingController<MCDiscoverView> {
+final class DiscoverViewController: UIHostingController<MCHomeView> {
     private let model: MCDiscoverModel
 
     init() {
         let model = MCDiscoverModel()
         self.model = model
-        super.init(rootView: MCDiscoverView(model: model))
-        rootView.openManga = { [weak self] manga in
-            guard let self else { return }
-            navigationController?.pushViewController(MangaViewController(source: SourceStore.shared.source(for: manga.sourceKey), manga: manga, parent: self), animated: true)
-        }
-        rootView.openListing = { [weak self] feed in
-            guard let self else { return }
-            if feed.hasTimeline {
-                // Feed and artist shelves open their whole timeline; single tabs open from there.
-                if self.model.feeds.contains(where: { $0.id == feed.id }) {
-                    self.navigationController?.pushViewController(MCFeedPageController(model: self.model, feedID: feed.id), animated: true)
-                } else if let tab = feed.feedTabs?.first {
-                    self.openFeedTab(tab)
-                }
-                return
-            }
-            guard let source = SourceStore.shared.source(for: feed.sourceKey) else { return }
-            // Opens the extension's own page: on the shelf's tab, or searching with the shelf's term and filters.
-            if feed.isSearch {
-                let controller = NewSourceViewController(source: source, searchQuery: feed.query, initialFilters: feed.filters ?? [])
-                navigationController?.pushViewController(controller, animated: true)
-                return
-            }
-            Task { @MainActor in
-                let index = (try? await source.getListings())?.firstIndex { $0.id == feed.listingID }
-                self.navigationController?.pushViewController(NewSourceViewController(source: source, initialListingIndex: index), animated: true)
-            }
-        }
-        rootView.openShelves = { [weak self] in self?.showShelves() }
-        rootView.openEverywhere = { [weak self] in
-            guard let self else { return }
-            navigationController?.pushViewController(MCFeedPageController(model: model, feedID: MCDiscoverModel.everywhereID), animated: true)
-        }
+        super.init(rootView: MCHomeView(model: model))
+        rootView.openManga = { [weak self] manga in self?.openManga(manga) }
+        rootView.openFeed = { [weak self] feed in self?.openFeed(feed) }
+        rootView.openTab = { [weak self] tab in self?.openFeedTab(tab) }
+        rootView.openArtist = { [weak self] name in self?.openArtist(name) }
         rootView.openUpdates = { [weak self] page in
             self?.navigationController?.pushViewController(UpdatesHistoryController(page: page), animated: true)
         }
         rootView.openExtensions = { [weak self] in
             self?.navigationController?.pushViewController(BrowseViewController(), animated: true)
         }
-        rootView.openSource = { [weak self] source in
-            let controller: UIViewController = if let legacySource = source.legacySource {
-                SourceViewController(source: legacySource)
-            } else {
-                NewSourceViewController(source: source)
-            }
-            self?.navigationController?.pushViewController(controller, animated: true)
-        }
-        rootView.openEntry = { [weak self] id in (self?.tabBarController as? TabBarController)?.openLibraryEntry(id) }
-        rootView.openVideo = { [weak self] title in
-            self?.navigationController?.pushViewController(MCVideoTitleController(title: title), animated: true)
-        }
-        rootView.playVideo = { [weak self] entry, episode in
-            self?.present(MCVideoPlayerController(title: entry.title, episodes: entry.episodes, episode: episode), animated: true)
-        }
+        rootView.openResume = { [weak self] item, resume in self?.open(item, resume: resume) }
         title = "Home"
         navigationItem.largeTitleDisplayMode = .always
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func openManga(_ manga: AidokuRunner.Manga, chapterKey: String? = nil, action: MangaView.OpenAction? = nil) {
+        navigationController?.pushViewController(
+            MangaViewController(source: SourceStore.shared.source(for: manga.sourceKey), manga: manga, parent: self,
+                                chapterKey: chapterKey, openAction: action),
+            animated: true
+        )
+    }
+
+    /// Feed and artist shelves open their whole timeline, the others their extension's own page.
+    private func openFeed(_ feed: MCDiscoverFeed) {
+        if feed.hasTimeline {
+            navigationController?.pushViewController(MCFeedPageController(model: model, feedID: feed.id), animated: true)
+            return
+        }
+        guard let source = SourceStore.shared.source(for: feed.sourceKey) else { return }
+        if feed.isSearch {
+            let controller = NewSourceViewController(source: source, searchQuery: feed.query, initialFilters: feed.filters ?? [])
+            navigationController?.pushViewController(controller, animated: true)
+            return
+        }
+        openFeedTab(MCFeedTab(sourceKey: feed.sourceKey, listingID: feed.listingID, listingName: feed.listingName))
+    }
 
     private func openFeedTab(_ tab: MCFeedTab) {
         guard let source = SourceStore.shared.source(for: tab.sourceKey) else { return }
@@ -725,257 +730,28 @@ final class DiscoverViewController: UIHostingController<MCDiscoverView> {
         }
     }
 
-    private func showShelves(kind: MCDiscoverConfiguration.Kind = .tab) {
-        guard presentedViewController == nil else { return }
-        present(UIHostingController(rootView: MCDiscoverConfiguration(model: model, kind: kind).midokuAccent()), animated: true)
-    }
-}
-
-/// Discover has one entry point per action: the extension strip opens sources and
-/// Manage, each shelf carries its own menu, and the final tile adds a shelf.
-struct MCDiscoverView: View {
-    @ObservedObject var model: MCDiscoverModel
-    @ObservedObject private var sources = SourceStore.shared
-    @State private var extensionUpdates = 0
-    @State private var collection = MCCollectionStore.shared
-    /// When Updates was last opened; newer updates count on the bell, like the web's `seenAt`.
-    @AppStorage("Midoku.updatesSeenAt") private var updatesSeenAt: Double = 0
-
-    private var newUpdates: Int {
-        collection.library.updates.reduce(0) { $0 + ($1.discoveredAt.timeIntervalSince1970 > updatesSeenAt ? 1 : 0) }
-    }
-    var openManga: (AidokuRunner.Manga) -> Void = { _ in }
-    var openListing: (MCDiscoverFeed) -> Void = { _ in }
-    var openShelves: () -> Void = {}
-    var openEverywhere: () -> Void = {}
-    var openExtensions: () -> Void = {}
-    var openUpdates: (UpdatesHistoryView.Page) -> Void = { _ in }
-    var openSource: (AidokuRunner.Source) -> Void = { _ in }
-    var openEntry: (UUID) -> Void = { _ in }
-    var openVideo: (MCVideoResult) -> Void = { _ in }
-    var playVideo: (MCVideoEntry, MCVideoEpisode) -> Void = { _, _ in }
-
-    private enum Side: String { case read = "Read", watch = "Watch" }
-    @AppStorage("Midoku.homeSide") private var side = Side.read
-    @StateObject private var watch = MCWatchModel()
-    @State private var managesModules = false
-
-    /// Library titles read most recently.
-    private var recentEntries: [MCPersonalEntry] {
-        Array(collection.library.entries.filter { $0.lastReadAt != nil }
-            .sorted { ($0.lastReadAt ?? .distantPast) > ($1.lastReadAt ?? .distantPast) }.prefix(15))
-    }
-
-    /// Enabled extensions with pinned ones first, so the most used are one tap away.
-    private var installedSources: [AidokuRunner.Source] {
-        let pinned = AppSettings.browse.pinnedList.get()
-        return sources.sourcesByKey.values
-            .filter { !sources.isDisabled(sourceKey: $0.key) }
-            .sorted { lhs, rhs in
-                let left = pinned.firstIndex(of: lhs.key) ?? .max, right = pinned.firstIndex(of: rhs.key) ?? .max
-                return left != right ? left < right : lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+    /// Everything by one followed artist, in the extension picked when several are searched.
+    private func openArtist(_ name: String) {
+        guard var feed = model.artistFeed else { return }
+        feed.artistNames = [name]
+        let available = feed.allSourceKeys.filter { SourceStore.shared.source(for: $0) != nil }
+        guard available.count > 1 else {
+            if let key = available.first { openArtistSearch(feed, sourceKey: key) }
+            return
+        }
+        presentMDActionSheet(title: name, rows: available.map { key in
+            MDActionRow(systemImage: "magnifyingglass", title: SourceStore.shared.source(for: key)?.name ?? key) { [weak self] in
+                self?.openArtistSearch(feed, sourceKey: key)
             }
+        })
     }
 
-    init(model: MCDiscoverModel) {
-        self.model = model
-    }
-
-    var body: some View {
-        midokuBody.font(.mdBody)
-    }
-
-    @ViewBuilder private var midokuBody: some View {
-        let installed = installedSources
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 32) {
-                let fresh = newUpdates
-                MDPageHeader(kicker: "\(Date.now.formatted(.dateTime.weekday(.wide))) · \(fresh) new", title: "Home") {
-                    if side == .watch {
-                        MDIconButton(systemImage: "puzzlepiece.extension", label: "Video modules") { managesModules = true }
-                    } else {
-                        let latest = model.everywhereNewCount
-                        MDIconButton(systemImage: "sparkles", label: latest > 0 ? "Latest from every extension, \(latest) new" : "Latest from every extension",
-                                     badge: latest > 0 ? min(latest, 99) : nil, action: openEverywhere)
-                        MDIconButton(systemImage: "clock", label: "History") { openUpdates(.history) }
-                        MDIconButton(systemImage: "bell", label: fresh > 0 ? "Updates, \(fresh) new" : "Updates", badge: fresh > 0 ? fresh : nil) {
-                            updatesSeenAt = Date.now.timeIntervalSince1970
-                            openUpdates(.updates)
-                        }
-                    }
-                }
-                MDSegmented(options: [Side.read, .watch], selection: $side) { $0.rawValue }
-                    .padding(.horizontal, 16)
-                    .padding(.top, -14)
-                if side == .watch {
-                    MCWatchHomeView(model: watch, openTitle: openVideo, play: playVideo, manageModules: { managesModules = true })
-                } else {
-                    if installed.isEmpty && sources.hasLoaded {
-                        welcomeCard
-                    }
-                    if extensionUpdates > 0 {
-                        extensionUpdatesBanner
-                    }
-                    continueReading
-                    // Shelves stay visible while sources load at launch; they fill in once sources arrive.
-                    if !installed.isEmpty || !sources.hasLoaded {
-                        if !model.feeds.isEmpty {
-                            ForEach(Array(model.feeds.enumerated()), id: \.element.id) { index, feed in
-                                MCDiscoverShelf(feed: feed, index: index, model: model, openManga: openManga, openListing: openListing)
-                                    .task(id: "\(feed.id)-\(sources.hasLoaded)-\(sources.source(for: feed.sourceKey) != nil)") { await model.load(feed) }
-                            }
-                            addShelfTile
-                        } else if !installed.isEmpty {
-                            firstShelfCard
-                        }
-                    }
-                }
-            }
-            .padding(.bottom, 32)
+    private func open(_ item: MCResumeItem, resume: Bool) {
+        if let id = item.entryID {
+            (tabBarController as? TabBarController)?.openLibraryEntry(id, resume: resume)
+        } else {
+            openManga(item.manga, chapterKey: resume ? item.chapterKey : nil, action: resume ? .read : nil)
         }
-        .background(Color.mdBg)
-        .refreshable {
-            // A refresh by hand gives sites that just failed their check another try.
-            await CloudflareHandler.shared.resetPauses()
-            if side == .watch {
-                // Its own task: SwiftUI cancels the refresh when the page redraws.
-                await Task {
-                    await watch.load(force: true)
-                    await MCVideoStore.shared.checkForNewEpisodes(force: true)
-                }.value
-            } else {
-                await model.reload()
-            }
-        }
-        .sheet(isPresented: $managesModules) { MCVideoModulesView() }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
-            guard sources.hasLoaded else { return }
-            Task { await model.refreshStale() }
-        }
-        .task(id: "\(sources.hasLoaded)-\(model.loading.isEmpty)") {
-            // Once the shelves in view have loaded, launch work such as the library refresh may start.
-            guard sources.hasLoaded, model.loading.isEmpty, !MCStartupGate.isOpen else { return }
-            try? await Task.sleep(for: .milliseconds(800))
-            guard !Task.isCancelled else { return }
-            MCStartupGate.open()
-        }
-        .onAppear { extensionUpdates = AppSettings.browse.updateCount.get() }
-        .onReceive(NotificationCenter.default.publisher(for: .init(AppSettings.browse.updateCount.key)).receive(on: RunLoop.main)) { _ in
-            extensionUpdates = AppSettings.browse.updateCount.get()
-        }
-        .midokuAccent()
-    }
-
-    // MARK: Continue reading
-
-    @ViewBuilder private var continueReading: some View {
-        let entries = recentEntries
-        if !entries.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Continue reading").font(.mdDisplay(21, weight: .bold)).tracking(-0.3).foregroundStyle(Color.mdText)
-                    .padding(.horizontal, 16)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 12) {
-                        ForEach(entries) { entry in
-                            let title = collection.library.title(entry)
-                            Button { openEntry(entry.id) } label: {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    MCEntryCover(entry: entry).frame(width: 92, height: 138).clipped()
-                                    Text(title).font(.mdSystem(size: 12, weight: .semibold)).foregroundStyle(Color.mdText)
-                                    Text((entry.lastReadAt ?? .now).formatted(.relative(presentation: .named)))
-                                        .font(.mdSystem(size: 11)).foregroundStyle(Color.mdText3)
-                                }
-                                .lineLimit(1)
-                                .frame(width: 92, alignment: .leading)
-                            }
-                            .buttonStyle(MDPressScale())
-                            .accessibilityLabel("Continue \(title)")
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                }
-            }
-        }
-    }
-
-    // MARK: Extensions
-
-    /// Pending extension updates, one tap from Sources where each is listed.
-    private var extensionUpdatesBanner: some View {
-        Button(action: openExtensions) {
-            HStack(spacing: 12) {
-                Image(systemName: "puzzlepiece.extension").font(.system(size: 16, weight: .semibold)).foregroundStyle(Color.mdAccent)
-                Text("\(extensionUpdates) extension update\(extensionUpdates == 1 ? "" : "s") available")
-                    .font(.mdSystem(size: 14, weight: .semibold)).foregroundStyle(Color.mdText)
-                Spacer(minLength: 0)
-                Text("Review").font(.mdSystem(size: 13, weight: .semibold)).foregroundStyle(Color.mdAccent)
-                Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)).foregroundStyle(Color.mdAccent)
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 48)
-            .background(Color.mdAccentSoft)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 16)
-        .padding(.top, -16)
-    }
-
-    private var welcomeCard: some View {
-        promptCard(
-            symbol: "puzzlepiece.extension.fill",
-            title: "Add your first extension",
-            message: "Extensions are where stories come from. Install one to browse its catalogue and build your Home feed.",
-            button: "Browse extensions",
-            action: openExtensions
-        )
-    }
-
-    // MARK: Shelves
-
-    private var firstShelfCard: some View {
-        promptCard(
-            symbol: "rectangle.stack.badge.plus",
-            title: "Build your feed",
-            message: "Shelves show a tab from an extension, like Popular or Latest, rerun a search with filters, follow artists from your library, or merge tabs from several extensions into one feed. Add a few to see everything new in one place.",
-            button: "Add a shelf",
-            action: openShelves
-        )
-    }
-
-    private var addShelfTile: some View {
-        Button(action: openShelves) {
-            Label("Add or reorder shelves", systemImage: "plus")
-                .font(.mdSubheadline.weight(.semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
-                .background(
-                    RoundedRectangle(cornerRadius: 0)
-                        .strokeBorder(Color.accentColor.opacity(0.45), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 0))
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(Color.accentColor)
-        .padding(.horizontal)
-    }
-
-    private func promptCard(symbol: String, title: String, message: String, button: String, action: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Image(systemName: symbol).font(.mdSystem(size: 34)).foregroundStyle(Color.accentColor)
-            Text(title).font(.mdTitle2.bold())
-            Text(message).font(.mdSubheadline).foregroundStyle(.secondary)
-            Button(action: action) {
-                Text(button).font(.mdHeadline).frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .padding(.top, 4)
-        }
-        .padding(22)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 0))
-        .padding(.horizontal)
     }
 }
 
@@ -1198,14 +974,14 @@ struct MCDiscoverConfiguration: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    if !editOnly && !model.feeds.isEmpty { shelfList }
+                    if !editOnly && !model.otherShelves.isEmpty { shelfList }
                     editor
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 4)
                 .padding(.bottom, 20)
             }
-            .mdSheet(editOnly ? "Edit shelf" : "Shelves", count: editOnly ? nil : model.feeds.count, onClose: { dismiss() },
+            .mdSheet(editOnly ? "Edit shelf" : "Other shelves", count: editOnly ? nil : model.otherShelves.count, onClose: { dismiss() },
                      secondary: editingID != nil && !editOnly ? MDSheetAction(title: "Cancel edit") { resetForm() } : nil,
                      primary: MDSheetAction(title: editingID == nil ? "Add shelf" : "Save shelf", disabled: !canSave) { save() })
             .sheet(isPresented: $showFilters) {
@@ -1222,7 +998,7 @@ struct MCDiscoverConfiguration: View {
     private var shelfList: some View {
         group("Your shelves") {
             VStack(spacing: 0) {
-                ForEach(Array(model.feeds.enumerated()), id: \.element.id) { index, feed in
+                ForEach(Array(model.otherShelves.enumerated()), id: \.element.id) { index, feed in
                     HStack(spacing: 10) {
                         Image(systemName: feed.isFeed ? "square.grid.3x3" : feed.isArtists ? "person.2" : feed.isSearch ? "magnifyingglass" : "rectangle.stack")
                             .font(.system(size: 15)).foregroundStyle(Color.mdText2)
@@ -1233,7 +1009,7 @@ struct MCDiscoverConfiguration: View {
                         }
                         Spacer(minLength: 0)
                         smallSquare("arrow.up", label: "Move up", disabled: index == 0) { model.move(feed, by: -1) }
-                        smallSquare("arrow.down", label: "Move down", disabled: index == model.feeds.count - 1) { model.move(feed, by: 1) }
+                        smallSquare("arrow.down", label: "Move down", disabled: index == model.otherShelves.count - 1) { model.move(feed, by: 1) }
                         smallSquare("pencil", label: "Edit \(feed.listingName)", active: editingID == feed.id) { startEditing(feed) }
                         smallSquare("trash", label: "Remove \(feed.listingName)", destructive: true) {
                             if editingID == feed.id { resetForm() }
@@ -1622,7 +1398,7 @@ struct MCDiscoverConfiguration: View {
 }
 
 /// One Home shelf in the layout picked for it, with the web options sheet behind its ⋯ button.
-private struct MCDiscoverShelf: View {
+struct MCDiscoverShelf: View {
     let feed: MCDiscoverFeed
     let index: Int
     @ObservedObject var model: MCDiscoverModel
@@ -1699,7 +1475,7 @@ private struct MCDiscoverShelf: View {
                 })
             }
             rows.append(MDActionRow(systemImage: "arrow.up", title: "Move up", disabled: index == 0) { model.move(feed, by: -1) })
-            rows.append(MDActionRow(systemImage: "arrow.down", title: "Move down", disabled: index == model.feeds.count - 1) { model.move(feed, by: 1) })
+            rows.append(MDActionRow(systemImage: "arrow.down", title: "Move down", disabled: index == model.otherShelves.count - 1) { model.move(feed, by: 1) })
             rows.append(MDActionRow(systemImage: "trash", title: "Remove shelf", destructive: true) { model.remove(feed) })
             return rows
         }
@@ -1723,7 +1499,7 @@ private struct MCDiscoverShelf: View {
             })
         }
         rows.append(MDActionRow(systemImage: "arrow.up", title: "Move up", disabled: index == 0) { model.move(feed, by: -1) })
-        rows.append(MDActionRow(systemImage: "arrow.down", title: "Move down", disabled: index == model.feeds.count - 1) { model.move(feed, by: 1) })
+        rows.append(MDActionRow(systemImage: "arrow.down", title: "Move down", disabled: index == model.otherShelves.count - 1) { model.move(feed, by: 1) })
         rows.append(MDActionRow(systemImage: "trash", title: "Remove shelf", destructive: true) { model.remove(feed) })
         return rows
     }
@@ -1809,7 +1585,7 @@ private struct MCDiscoverShelf: View {
                 ForEach(Array(items), id: \.id) { item in
                     Button { openManga(item.manga) } label: {
                         MCFeedCard(item: item, isNew: timeline.isNew(item), columns: count,
-                                   sourceName: multiSource ? sources.source(for: item.sourceKey)?.name : nil,
+                                   credit: multiSource ? sources.source(for: item.sourceKey)?.name : nil,
                                    source: sources.source(for: item.sourceKey))
                     }
                     .buttonStyle(MDPressScale())

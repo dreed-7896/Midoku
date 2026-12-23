@@ -150,7 +150,7 @@ enum MCArtistShelfQuery {
         return manga.title.matches(of: #/\[([^\]]*)\]/#).contains { normalized(String($0.output.1)).contains(name) }
     }
 
-    private static func normalized(_ text: String) -> String {
+    static func normalized(_ text: String) -> String {
         let folded = text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
         return String(folded.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
     }
@@ -244,5 +244,50 @@ extension MCFeedShelfQuery {
         local.timeZone = .current
         let day = utc.dateComponents([.year, .month, .day], from: date)
         return min(local.date(from: day) ?? date, now)
+    }
+}
+
+/// Finds which followed artists a title is by. Not every extension credits its results: nhentai's
+/// lists only carry them in the title, as "[Circle (Artist)] Title".
+enum MCArtistCredits {
+    /// Followed names behind each of `items`, by id. Copies of a title in other extensions count too.
+    static func match(_ items: [MCFeedItem], in timeline: MCFeedTimeline, to followed: [String]) -> [String: [String]] {
+        let names = Dictionary(followed.map { (MCArtistShelfQuery.normalized($0), $0) }, uniquingKeysWith: { first, _ in first })
+        var byTitle: [String: [String]] = [:]
+        for item in timeline.items {
+            let title = MCFeedShelfQuery.titleKey(item.title)
+            for name in people(item) {
+                guard let artist = names[MCArtistShelfQuery.normalized(name)], byTitle[title]?.contains(artist) != true else { continue }
+                byTitle[title, default: []].append(artist)
+            }
+        }
+        var credits: [String: [String]] = [:]
+        for item in items { credits[item.id] = byTitle[MCFeedShelfQuery.titleKey(item.title)] }
+        return credits
+    }
+
+    private static let separators = Set<Character>("()（）,、/&＆|")
+
+    /// Credited names, and the ones inside the title's square brackets.
+    private static func people(_ item: MCFeedItem) -> [String] {
+        var names = item.authors ?? []
+        var inside = false
+        var current = ""
+        func close() {
+            if !current.isEmpty { names.append(current) }
+            current = ""
+        }
+        for character in item.title {
+            if character == "[" || character == "［" || character == "【" {
+                inside = true
+                current = ""
+            } else if character == "]" || character == "］" || character == "】" {
+                if inside { close() }
+                inside = false
+            } else if inside {
+                if separators.contains(character) { close() } else { current.append(character) }
+            }
+        }
+        return names
     }
 }

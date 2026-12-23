@@ -18,10 +18,6 @@ Pushes to `main` build and package the unsigned IPA. The project has no automate
 
 Collection backups are included in the normal `.aib` backup when collection entries are selected. Collection also supports a standalone JSON export/import with a restore preview. Original Midoku app data is not automatically interpreted as Aidoku data; this branch uses a separate `MidokuCollection.json` file and preserves the original Midoku database.
 
-## Video
-
-Home has a Watch side that plays video from Sora-format modules you add by address. See [docs/VideoModules.md](docs/VideoModules.md).
-
 ## Attribution
 
 This derivative includes Aidoku code under GNU GPL v3 (see `LICENSE`). Original authorship and copyright notices are retained. AidokuRunner, source ABI names, compatible file protocols, registered tracker/source authentication callbacks and upstream dependency/documentation URLs intentionally retain their original names. This is an independent Midoku fork, not an official Aidoku release.

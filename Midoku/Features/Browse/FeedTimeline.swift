@@ -55,11 +55,12 @@ struct MCFeedTimeline: Codable {
         return left != right ? left > right : lhs.surfacedAt > rhs.surfacedAt
     }
 
-    /// Items newest first, a title found in several extensions shown once.
-    func ordered(tab: String? = nil) -> [MCFeedItem] {
+    /// Items newest first, a title found in several extensions shown once. `tab` keeps one tab's
+    /// titles, `source` one extension's.
+    func ordered(tab: String? = nil, source: String? = nil) -> [MCFeedItem] {
         var seenTitles = Set<String>()
         return items
-            .filter { tab == nil || $0.tabs.contains(tab!) }
+            .filter { (tab == nil || $0.tabs.contains(tab!)) && (source == nil || $0.sourceKey == source) }
             .sorted(by: precedes)
             .filter { item in
                 let title = MCFeedShelfQuery.titleKey(item.title)
@@ -144,6 +145,45 @@ struct MCFeedTimeline: Codable {
             item.tabs.formIntersection(tabs)
             return item.tabs.isEmpty ? nil : item
         }
+    }
+}
+
+struct MCFeedSection: Identifiable {
+    let id: String
+    let title: String
+    var items: [MCFeedItem]
+}
+
+extension MCFeedTimeline {
+    /// Ordered items grouped by day. Feeds put what turned up after `boundary` first, under New;
+    /// artist shelves go by release day alone.
+    func sections(_ items: [MCFeedItem], newSince boundary: Date? = nil) -> [MCFeedSection] {
+        let calendar = Calendar.current
+        var result: [MCFeedSection] = []
+        func append(_ id: String, _ title: String, _ item: MCFeedItem) {
+            if result.last?.id == id {
+                result[result.count - 1].items.append(item)
+            } else {
+                result.append(MCFeedSection(id: id, title: title, items: [item]))
+            }
+        }
+        let weekAgo = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: .now)) ?? .now
+        for item in items {
+            let date = self.date(of: item)
+            if byRelease != true, isNew(item, since: boundary) {
+                append("new", "New", item)
+            } else if calendar.isDateInToday(date) {
+                append("today", "Today", item)
+            } else if calendar.isDateInYesterday(date) {
+                append("yesterday", "Yesterday", item)
+            } else if date >= weekAgo {
+                let day = calendar.startOfDay(for: date)
+                append("day-\(day.timeIntervalSince1970)", date.formatted(.dateTime.weekday(.wide)), item)
+            } else {
+                append("earlier", "Earlier", item)
+            }
+        }
+        return result
     }
 }
 
@@ -244,14 +284,7 @@ struct MCFeedPageView: View {
 
     private static let topID = "feed-top"
     private var feed: MCDiscoverFeed? { model.feed(id: feedID) }
-    private var isEverywhere: Bool { feedID == MCDiscoverModel.everywhereID }
     private var timeline: MCFeedTimeline { model.timelines[feedID] ?? MCFeedTimeline() }
-
-    private struct Section: Identifiable {
-        let id: String
-        let title: String
-        var items: [MCFeedItem]
-    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -267,24 +300,11 @@ struct MCFeedPageView: View {
                         if model.loading.contains(feedID) {
                             MDIconBox(systemImage: "arrow.clockwise").overlay { ZStack { Color.mdS1.padding(1); MDSpinner(size: 14) } }
                         } else {
-                            MDIconButton(systemImage: "arrow.clockwise", label: "Refresh") { Task { await prepareAndLoad(force: true) } }
+                            MDIconButton(systemImage: "arrow.clockwise", label: "Refresh") { Task { await model.load(feed, force: true) } }
                         }
                         MDIconButton(systemImage: "ellipsis", label: "Feed options") { showOptions = true }
                     }
                     content(feed)
-                } else if isEverywhere {
-                    if model.preparingEverywhere || !sources.hasLoaded {
-                        MDPageHeader(kicker: "Finding each extension's Latest tab", title: "Latest everywhere")
-                        MDLoading(label: "Loading", shape: .grid, count: 6).padding(16)
-                    } else {
-                        MDPageHeader(kicker: "Every extension", title: "Latest everywhere")
-                        MDEmpty(systemImage: "puzzlepiece.extension", title: "No Latest tabs",
-                                detail: Text(model.everywhereSkipped.isEmpty
-                                    ? "Install an extension to follow what's new."
-                                    : "None of your extensions has a Latest, Updates, New or Recent tab."),
-                                action: MDStateAction(label: "Look again") { Task { await prepareAndLoad(force: true, lookAgain: true) } })
-                            .padding(16)
-                    }
                 } else {
                     MDEmpty(systemImage: "square.grid.3x3", title: "This feed was removed").padding(16)
                 }
@@ -300,27 +320,15 @@ struct MCFeedPageView: View {
             withAnimation(.snappy(duration: 0.25)) { proxy.scrollTo(Self.topID, anchor: .top) }
         }
         }
-        .refreshable { await prepareAndLoad(force: true) }
+        .refreshable { if let feed { await model.load(feed, force: true) } }
         // A feed loading for the first time has nothing new yet: its first titles are only recorded.
         .onAppear { if boundary == nil { boundary = timeline.seenAt ?? .now } }
         .onDisappear { if let feed { model.markSeen(feed) } }
         .mdActionSheet(isPresented: $showOptions, title: feed?.listingName ?? "Feed") { optionRows() }
         .sheet(isPresented: $editing) {
-            if let feed { MCDiscoverConfiguration(model: model, editing: feed).presentationDetents([.large]) }
+            if let feed { MCFeedEditor(model: model, feed: feed) }
         }
-        .task(id: "\(feedID)-\(sources.hasLoaded)") { await prepareAndLoad() }
-    }
-
-    /// The built-in feed first finds each extension's Latest tab (`lookAgain` asks every extension
-    /// again instead of using the remembered tabs), then loads like any feed.
-    private func prepareAndLoad(force: Bool = false, lookAgain: Bool = false) async {
-        if isEverywhere {
-            let before = model.everywhere?.feedTabs
-            await model.prepareEverywhere(force: lookAgain)
-            if let feed { await model.load(feed, force: force || feed.feedTabs != before) }
-        } else if let feed {
-            await model.load(feed, force: force)
-        }
+        .task(id: "\(feedID)-\(sources.hasLoaded)") { if let feed { await model.load(feed) } }
     }
 
     private var kicker: String {
@@ -336,7 +344,7 @@ struct MCFeedPageView: View {
     }
 
     private func tabTitle(_ tab: MCFeedTab, in feed: MCDiscoverFeed) -> String {
-        if isEverywhere || feed.isArtists { return sources.source(for: tab.sourceKey)?.name ?? tab.sourceKey }
+        if feed.isArtists { return sources.source(for: tab.sourceKey)?.name ?? tab.sourceKey }
         guard feed.allSourceKeys.count > 1 else { return tab.listingName }
         return "\(sources.source(for: tab.sourceKey)?.name ?? tab.sourceKey) · \(tab.listingName)"
     }
@@ -381,33 +389,6 @@ struct MCFeedPageView: View {
         .overlay(alignment: .top) { Rectangle().fill(Color.mdLine).frame(height: 1) }
     }
 
-    private func sections(_ items: [MCFeedItem]) -> [Section] {
-        let calendar = Calendar.current
-        var result: [Section] = []
-        func append(_ id: String, _ title: String, _ item: MCFeedItem) {
-            if result.last?.id == id { result[result.count - 1].items.append(item) }
-            else { result.append(Section(id: id, title: title, items: [item])) }
-        }
-        let weekAgo = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: .now)) ?? .now
-        for item in items {
-            let date = timeline.date(of: item)
-            // Artist shelves go by release day; new finds are only marked.
-            if timeline.byRelease != true, timeline.isNew(item, since: boundary) {
-                append("new", "New", item)
-            } else if calendar.isDateInToday(date) {
-                append("today", "Today", item)
-            } else if calendar.isDateInYesterday(date) {
-                append("yesterday", "Yesterday", item)
-            } else if date >= weekAgo {
-                let day = calendar.startOfDay(for: date)
-                append("day-\(day.timeIntervalSince1970)", date.formatted(.dateTime.weekday(.wide)), item)
-            } else {
-                append("earlier", "Earlier", item)
-            }
-        }
-        return result
-    }
-
     @ViewBuilder private func content(_ feed: MCDiscoverFeed) -> some View {
         let items = timeline.ordered(tab: tabFilter)
         let failures = feed.timelineTabs.compactMap { tab in
@@ -434,7 +415,7 @@ struct MCFeedPageView: View {
             }
         } else {
             let columns = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: feed.columns)
-            ForEach(sections(items)) { section in
+            ForEach(timeline.sections(items, newSince: boundary)) { section in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(section.title).font(.mdDisplay(19, weight: .bold)).foregroundStyle(section.id == "new" ? Color.mdAccent : Color.mdText)
                     Text("\(section.items.count)").font(.mdMono(12, weight: .medium)).foregroundStyle(Color.mdText3)
@@ -447,7 +428,7 @@ struct MCFeedPageView: View {
                     ForEach(section.items, id: \.id) { item in
                         Button { openManga(item.manga) } label: {
                             MCFeedCard(item: item, isNew: timeline.isNew(item, since: boundary), columns: feed.columns,
-                                       sourceName: feed.allSourceKeys.count > 1 ? sources.source(for: item.sourceKey)?.name : nil,
+                                       credit: feed.allSourceKeys.count > 1 ? sources.source(for: item.sourceKey)?.name : nil,
                                        source: sources.source(for: item.sourceKey))
                         }
                         .buttonStyle(MDPressScale())
@@ -466,17 +447,7 @@ struct MCFeedPageView: View {
                 boundary = .now
             }
         ]
-        if isEverywhere {
-            rows.append(MDActionRow(systemImage: "plus.rectangle.on.rectangle", title: "Add to Home as a shelf",
-                                    detail: "An editable Feed shelf with these tabs") { model.saveEverywhereAsShelf() })
-            rows.append(MDActionRow(systemImage: "magnifyingglass", title: "Find Latest tabs again",
-                                    detail: model.everywhereSkipped.isEmpty ? "After installing or updating extensions"
-                                        : "Skipped: \(model.everywhereSkipped.joined(separator: ", "))") {
-                Task { await prepareAndLoad(force: true, lookAgain: true) }
-            })
-        } else {
-            rows.append(MDActionRow(systemImage: "pencil", title: "Edit feed", detail: feed.isArtists ? "Name, artists, extensions" : "Name, tabs, extensions, items per row") { editing = true })
-        }
+        rows.append(MDActionRow(systemImage: "pencil", title: "Edit feed", detail: feed.isArtists ? "Artists and extensions" : "Extensions and tabs") { editing = true })
         if feed.isArtists {
             for tab in feed.timelineTabs {
                 rows.append(MDActionRow(systemImage: "magnifyingglass", title: "Search in \(tabTitle(tab, in: feed))", detail: "Everything by these artists") {
@@ -497,19 +468,20 @@ struct MCFeedPageView: View {
     }
 }
 
-/// A cover with its title, extension and when it turned up.
+/// A cover with its title, who it's by or where it's from, and when it turned up.
 struct MCFeedCard: View {
     let item: MCFeedItem
     let isNew: Bool
     let columns: Int
-    var sourceName: String?
+    /// The artist or extension under the title.
+    var credit: String?
     var source: AidokuRunner.Source?
 
     var body: some View {
         // Titles an artist shelf started with may have no known date.
         let date = item.uploadedAt ?? (item.firstSeenAt > .distantPast ? item.surfacedAt : nil)
-        let age = date?.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
-        let meta = [columns <= 3 ? sourceName : nil, age].compactMap { $0 }.joined(separator: " · ")
+        let title = MCFeedShelfQuery.plainTitle(item.title)
+        let meta = [columns <= 3 ? credit : nil, date.map { Self.age($0) }].compactMap { $0 }.joined(separator: " · ")
         VStack(alignment: .leading, spacing: 4) {
             Color.clear
                 .aspectRatio(2 / 3, contentMode: .fit)
@@ -531,7 +503,7 @@ struct MCFeedCard: View {
                             .padding(4)
                     }
                 }
-            Text(item.title)
+            Text(title)
                 .font(.mdSystem(size: columns <= 2 ? 14 : columns == 3 ? 12 : 11, weight: .semibold))
                 .foregroundStyle(Color.mdText)
                 .lineLimit(2)
@@ -541,6 +513,18 @@ struct MCFeedCard: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([isNew ? "New: \(item.title)" : item.title, sourceName, age].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel([isNew ? "New: \(title)" : title, credit, date?.formatted(.relative(presentation: .named))].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    /// "5m", "3h", "2d", then the date: short enough to sit beside a name on a third of the screen.
+    static func age(_ date: Date, now: Date = .now) -> String {
+        let seconds = max(0, now.timeIntervalSince(date))
+        switch seconds {
+            case ..<60: return "now"
+            case ..<3600: return "\(Int(seconds / 60))m"
+            case ..<86_400: return "\(Int(seconds / 3600))h"
+            case ..<(7 * 86_400): return "\(Int(seconds / 86_400))d"
+            default: return date.formatted(.dateTime.day().month(.abbreviated))
+        }
     }
 }
